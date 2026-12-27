@@ -2,3 +2,9 @@ target/
 __pycache__/
 .env
 *.der
+/bench/cli-src/fuzz/results/
+/bench/field3/*/build/
+/bench/field3/*/results.csv
+/bench/field3/network/campaign/
+/bench/field3/network/baseline/
+/bench/field3/network/outages/
