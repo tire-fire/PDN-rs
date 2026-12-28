@@ -112,6 +112,11 @@ impl Node {
         }
     }
     /// Hardware provides independent initial counters. Host replays keep deterministic zero seeds.
+    pub fn use_cable_roster(&mut self) {
+        self.links.use_cable_roster();
+        self.head.numbered = true;
+    }
+
     pub fn seed_sequences(&mut self, seeds: [u8; 12]) {
         self.seq.copy_from_slice(&seeds[..4]);
         self.posse.seq.copy_from_slice(&seeds[4..8]);
@@ -397,10 +402,10 @@ impl Node {
             self.ring
                 .reconcile_head(now, self.links.head(), &mut self.game);
         }
-        if self.head.active() || (self.links.role() == 3 && !self.blocked) {
+        if self.head.active() || (self.links.roster_ready() && !self.blocked) {
             self.head.tick(
                 now,
-                self.links.role() == 3,
+                self.links.roster_ready(),
                 self.links.members(),
                 presses > 0,
                 &mut self.ring,
@@ -454,6 +459,7 @@ impl Node {
         }
         if !self.blocked
             && self.local.hunter
+            && self.links.duel_ready(now)
             && self.game.state == 8
             && self.session.is_none()
             && (self.game.records as usize) < crate::shared::journal::LIMIT

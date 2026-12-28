@@ -13,6 +13,7 @@ pub struct Ring {
     pub(crate) members: [Mac; 64],
     pub(crate) count: usize,
     pub(crate) order: [u8; 64],
+    pub(crate) proposal: u8,
     confirm_at: Option<u32>,
     pub(crate) opponent: Option<Mac>,
     pub(crate) reported: Option<u8>,
@@ -27,6 +28,7 @@ impl Ring {
             members: [[0; 6]; 64],
             count: 0,
             order: [0; 64],
+            proposal: 0,
             confirm_at: None,
             opponent: None,
             reported: None,
@@ -115,6 +117,7 @@ impl Ring {
         self.confirm_at = Some(now);
         let mut frame = [0; 21];
         frame[0] = 11;
+        frame[2] = self.proposal;
         frame[3..9].copy_from_slice(&self.me);
         frame[9..].copy_from_slice(&self.local_name);
         Some(frame)
@@ -172,7 +175,9 @@ impl Ring {
         };
         match (*cmd, body.len()) {
             (0, 18)
-                if game.state == 22 && *seq == 0 && body[..6] == self.members[sender as usize] =>
+                if game.state == 22
+                    && *seq == self.proposal
+                    && body[..6] == self.members[sender as usize] =>
             {
                 self.record_name(sender, &body[6..]);
                 game.confirm(sender);
@@ -209,6 +214,15 @@ impl Ring {
             if !(2..=64).contains(&n) || body.len() != 6 * n as usize {
                 return None;
             }
+            if *cmd == 6 && *seq != 0 && !body.ends_with(&head) {
+                return None;
+            }
+            if *cmd == 6 && self.head == head && self.proposal != 0 {
+                let distance = (u16::from(*seq) + 255 - u16::from(self.proposal)) % 255;
+                if *seq == 0 || distance == 0 || distance > 127 {
+                    return None;
+                }
+            }
             let mut list = [[0; 6]; 64];
             let roster = &mut list[..n as usize];
             for (m, raw) in roster.iter_mut().zip(body.chunks_exact(6)) {
@@ -234,6 +248,11 @@ impl Ring {
                 return None;
             }
             if *cmd == 6 {
+                if game.state == 22 && *seq != 0 {
+                    self.proposal = *seq;
+                    game.tournament.confirmed = 0;
+                    self.confirm_at = None;
+                }
                 return None;
             }
             if self.members[..self.count] != list[..n as usize] {

@@ -1,11 +1,12 @@
 use pdn_link::{node::Node, radio::*};
 #[test]
 fn closed_ring() {
-    run(0);
-    run(1);
-    run(4);
+    run(0, false);
+    run(1, false);
+    run(4, false);
+    run(1, true);
 }
-fn run(mut drops: u8) {
+fn run(mut drops: u8, current: bool) {
     let mac = |i: usize| [2, 0, 0, 0, 0, i as u8 + 1];
     let mut nodes: [Node; 4] = core::array::from_fn(|i| {
         Node::new(
@@ -16,17 +17,33 @@ fn run(mut drops: u8) {
             },
         )
     });
+    if current {
+        for n in &mut nodes {
+            n.use_cable_roster();
+        }
+    }
     let mut frames = Vec::<(usize, Frame)>::new();
     let mut reaction = [None; 4];
     let mut old = [0; 4];
     for t in (0..40000).step_by(10) {
         for i in 0..4 {
-            if let Some(h) = nodes[i].links.hello(t) {
-                nodes[(i + 3) % 4].links.feed(0, t, &h);
-                nodes[(i + 1) % 4].links.feed(1, t, &h);
+            if let Some([down, up]) = nodes[i].links.jack_frames(t) {
+                nodes[(i + 3) % 4].links.feed(0, t, &up);
+                nodes[(i + 1) % 4].links.feed(1, t, &down);
             }
         }
         for (src, f) in frames.drain(..) {
+            if current {
+                assert!(!matches!(f.data()[0], 17..=19));
+                if f.data().starts_with(&[11, 6]) {
+                    assert_eq!(f.data()[3], 4);
+                    assert!(f.data().ends_with(&mac(src)));
+                    assert_ne!(f.data()[2], 0);
+                }
+                if f.data().starts_with(&[11, 0]) {
+                    assert_ne!(f.data()[2], 0);
+                }
+            }
             if drops > 0 && f.data().starts_with(&[11, 3]) {
                 drops -= 1;
                 continue;

@@ -52,7 +52,7 @@ impl Ui {
                 for i in 0..36 {
                     seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
                     if seed >> 31 != 0 {
-                        self.tile(10 + (seed >> 28 & 7) as usize, i % 9 * 14, 14 + i / 9 * 14);
+                        self.tile(10 + ((seed >> 28) & 7) as usize, i % 9 * 14, 14 + i / 9 * 14);
                     }
                 }
                 return true;

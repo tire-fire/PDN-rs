@@ -177,6 +177,9 @@ fn main() -> ! {
         mac.as_bytes().try_into().unwrap(),
         Profile { number, hunter },
     );
+    if !cfg!(feature = "legacy-roster") {
+        node.use_cable_roster();
+    }
     let mut seeds = [0; 12];
     rng.read(&mut seeds);
     node.seed_sequences(seeds);
@@ -238,6 +241,9 @@ fn main() -> ! {
                     },
                 );
                 rng.read(&mut seeds);
+                if !cfg!(feature = "legacy-roster") {
+                    node.use_cable_roster();
+                }
                 node.seed_sequences(seeds);
                 node.game = pdn_link::game::Game::registered(player.hunter, now);
                 node.ring.set_name(&player.name);
@@ -290,8 +296,8 @@ fn main() -> ! {
                 Err(_) => node.links.reset_parser(i),
             }
         }
-        if let Some(h) = node.links.hello(now) {
-            for port in &mut rx {
+        if let Some(frames) = node.links.jack_frames(now) {
+            for (port, h) in rx.iter_mut().zip(frames) {
                 let mut rest = &h[..];
                 while !rest.is_empty() {
                     match port.write(rest) {

@@ -140,7 +140,10 @@ impl Discovery {
     }
     pub fn members(&self) -> &[Mac] {
         if matches!(self.role(), 1 | 3) {
-            &self.roster.ids[..self.roster.len]
+            match &self.path {
+                Some(p) => p.members(),
+                None => &self.roster.ids[..self.roster.len],
+            }
         } else {
             &[]
         }
@@ -149,7 +152,7 @@ impl Discovery {
         self.head != NONE && self.roster.dest == self.head && self.roster.confirmed
     }
     pub fn roster_rx(&mut self, now: u32, from: Mac, bytes: &[u8]) -> bool {
-        if !matches!(bytes.first(), Some(17..=19)) {
+        if self.path.is_some() || !matches!(bytes.first(), Some(17..=19)) {
             return false;
         }
         if bytes.len() != (if bytes[0] == 19 { 771 } else { 8 }) || from == NONE || from == self.me
@@ -202,6 +205,9 @@ impl Discovery {
         }
     }
     pub fn roster_tx(&mut self, now: u32, send: &mut impl FnMut(&Frame) -> bool) {
+        if self.path.is_some() {
+            return;
+        }
         if self.head == NONE {
             self.roster.detached();
             return;

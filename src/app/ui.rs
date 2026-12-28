@@ -345,7 +345,7 @@ impl View {
             32 => visible.welcome = self.welcome,
             33 | 34 => visible.hunter = self.hunter,
             35 => visible.progress = self.progress,
-            30.. => {}
+            31 | 36.. => {}
             _ => {
                 visible = self;
                 visible.support_armed &= !self.confirmed && self.result.is_none();
