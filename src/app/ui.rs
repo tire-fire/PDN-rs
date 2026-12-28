@@ -69,6 +69,13 @@ impl Controls {
                     v.victory = n.ring.self_rank() == Some(rank);
                 }
             }
+            29 => {
+                let age = now.wrapping_sub(g.entered);
+                v.stat = u32::from(n.symbol);
+                v.submitted = true;
+                v.blink = age < 3000 && age / 150 % 2 == 1;
+                v.feedback = age < 3000 && !v.blink;
+            }
             28 => {
                 v.stat = u32::from(n.symbol);
                 match g.display {
@@ -82,7 +89,7 @@ impl Controls {
             }
             _ => {}
         }
-        v
+        v.animated(now)
     }
 }
 
@@ -127,6 +134,15 @@ pub struct View {
     pulse: u8,
 }
 impl View {
+    pub fn holding_splash(start: u32, now: u32) -> bool {
+        now.wrapping_sub(start) < 3000
+    }
+    pub fn animated(mut self, now: u32) -> Self {
+        if matches!(self.state, 20 | 30) || self.loading {
+            self.pulse = (now / 100) as u8;
+        }
+        self
+    }
     pub fn splash() -> Self {
         Self {
             state: 0,
@@ -278,7 +294,7 @@ fn pixel(v: View, age: u32, i: usize, right: bool) -> Rgb {
             [intensity as u8; 3]
         }
         14 | 16 => [30; 3],
-        18 => {
+        18 | 29 => {
             // Deterministic twinkles allow replay without consuming match RNG.
             let elapsed = (t + id * 17 + id * id * 7) % 53;
             let strength = if elapsed >= 32 {
@@ -306,9 +322,9 @@ fn pixel(v: View, age: u32, i: usize, right: bool) -> Rgb {
             )
         }
         19 => [0; 3],
-        26 | 29 => [0, 24, 6],
+        26 => [0, 24, 6],
         25 | 27 => [28, 0, 0],
-        20 => [7, 0, 15],
+        20 => [0; 3],
         21 if v.support_armed => [21, 10, 0],
         _ => dim(role, 20),
     }
@@ -325,6 +341,7 @@ impl View {
                 visible.cursor = self.cursor;
             }
             6 | 7 => visible.faction = self.faction,
+            30 => visible.pulse = self.pulse,
             32 => visible.welcome = self.welcome,
             33 | 34 => visible.hunter = self.hunter,
             35 => visible.progress = self.progress,
@@ -333,7 +350,9 @@ impl View {
                 visible = self;
                 visible.support_armed &= !self.confirmed && self.result.is_none();
                 visible.feedback = false;
-                visible.pulse = 0;
+                if self.state != 20 && !self.loading {
+                    visible.pulse = 0;
+                }
                 visible.rank = None;
                 if self.number != u16::MAX {
                     visible.digits = [0; 4];
@@ -370,7 +389,7 @@ impl Ui {
         let motor = match v.state {
             13 if age <= 75 => 255,
             14 | 16 if v.raw.is_none() && age <= 4000 => 175,
-            28 if v.feedback => 255,
+            28 | 29 if v.feedback => 255,
             7 if v.pulse == 0 => 125,
             7 if v.pulse % 2 == 1 => 255,
             _ => 0,
@@ -379,7 +398,7 @@ impl Ui {
         let mut grip = [[0; 3]; 6];
         for i in 0..9 {
             let left = pixel(v, age, i, false);
-            let right = if matches!(v.state, 18 | 19) {
+            let right = if matches!(v.state, 18 | 19 | 29) {
                 pixel(v, age, i, true)
             } else {
                 left
@@ -391,6 +410,10 @@ impl Ui {
                 display[i - 3] = left;
                 display[14 - i] = right;
             }
+        }
+        if v.state == 20 {
+            let wave = 1000 - (age % 2000).abs_diff(1000);
+            display[12] = dim(palette(false, 0), 5 + wave / 11);
         }
         if v.state == 19 && age >= 1750 && matches!((age-1750)%1000,0..=199|501..=699) {
             display[12] = display[10];
@@ -435,120 +458,21 @@ impl Ui {
         if self.artwork(v) || v.state == 17 {
             return Some(&self.buf);
         }
-        if v.state == 1 {
-            self.centered(2, 1, b"PLAYER PIN");
-            for (i, &digit) in v.digits.iter().enumerate() {
-                self.text(
-                    11 + 30 * i,
-                    17,
-                    3,
-                    &[if digit.is_ascii_digit() {
-                        digit
-                    } else {
-                        b'0' + digit % 10
-                    }],
-                );
+        let mut info = Line::default();
+        let (title, hint): (&[u8], &[u8]) = match v.state {
+            35 if v.progress.1 > 0 => {
+                let _ = write!(info, "{} OF {} CHUNKS", v.progress.0, v.progress.1);
+                (b"UPDATE", info.bytes())
             }
-            self.rect(9 + 30 * v.cursor as usize, 41, 19, 2);
-            self.centered(54, 1, b"TOP +1  BOTTOM NEXT");
-        } else {
-            let mut info = Line::default();
-            if v.state >= 30 {
-                self.centered(1, 1, b"QUICKDRAW");
-                self.rect(0, 10, 128, 1);
-            } else {
-                self.text(1, 1, 1, if v.hunter { b"HUNTER" } else { b"BOUNTY" });
-                let _ = write!(info, "{:04}", v.number);
-                self.text(
-                    51,
-                    1,
-                    1,
-                    if v.number == u16::MAX {
-                        &v.digits
-                    } else {
-                        info.bytes()
-                    },
-                );
-                for (i, up) in v.links.into_iter().enumerate() {
-                    let x = 98 + 16 * i;
-                    self.rect(x, 7, 12, 1);
-                    if up {
-                        self.rect(x, 1, 12, 5);
-                    }
-                }
-                self.rect(0, 10, 128, 1);
-            }
-            if v.state == 24 {
-                self.centered(13, 1, b"WATCHING");
-                self.centered(23, 2, label(&v.names[0]));
-                self.centered(38, 1, b"VS");
-                self.centered(48, 2, label(&v.names[1]));
-                return Some(&self.buf);
-            }
-            if v.state == 28 {
-                self.centered(26, 2, b"LOADING");
-                let hint: &[u8] = if v.symbol_ready {
-                    b"BOTTOM BUTTON"
-                } else {
-                    b"WAIT FOR FDN"
-                };
-                self.centered(55, 1, hint);
-                return Some(&self.buf);
-            }
-            info = Line::default();
-            let title: &[u8] = match v.state {
-                45 => b"LOG FULL",
-                20 => b"UPLOAD",
-                22 => b"JOIN?",
-                23 => b"BRACKET",
-                25 => b"OUT",
-                26 if v.victory => b"VICTORY",
-                26 => b"DEFEAT",
-                27 => b"ABORT",
-                29 => b"MATCH",
-                30 => b"SYNC",
-                31 => b"RETRY",
-                32 => b"WELCOME",
-                33 | 34 if v.hunter => b"HUNTER",
-                33 | 34 => b"BOUNTY",
-                35 => b"UPDATE",
-                36 => b"STORAGE",
-                37 => b"NO RELAY",
-                38 => b"LOG HELD",
-                _ => b"PDN",
-            };
-            let k = if title.len() <= 5 { 4 } else { 3 };
-            self.centered(31 - 7 * k / 2, k, title);
-            let _ = match v.state {
-                20 => write!(info, "{} PENDING", v.records),
-                22 => write!(info, "PRESS TO CONFIRM"),
-                23 => write!(info, "SHOOTOUT"),
-                25 => write!(info, "PAIR {}", v.round.unwrap_or(0) as u16 + 1),
-                26 => write!(info, "WINNER"),
-                27 => write!(info, "TOURNAMENT STOPPED"),
-                29 => write!(info, "SYMBOL ACCEPTED"),
-                30 => write!(info, "LOADING PLAYER"),
-                31 => write!(info, "FETCH FAILED"),
-                33 => write!(info, "TOP SWAP  BOTTOM OK"),
-                34 => write!(info, "DEMO   BOTTOM EXIT"),
-                35 if v.progress.1 > 0 => {
-                    write!(info, "{} OF {} CHUNKS", v.progress.0, v.progress.1)
-                }
-                35 => write!(info, "SENDING  TOP CANCEL"),
-                37 => write!(info, "TOP TO EXIT"),
-                38 => write!(info, "USE PRIOR PLAYER PIN"),
-                36 => write!(info, "CHECK FLASH + REBOOT"),
-                _ => Ok(()),
-            };
-            if v.state == 32 {
-                self.centered(53, 1, label(&v.welcome));
-            } else if v.state == 26 {
-                self.centered(46, 1, info.bytes());
-                self.centered(56, 1, label(&v.names[0]));
-            } else {
-                self.centered(55, 1, info.bytes());
-            }
-        }
+            35 => (b"UPDATE", b"SENDING  TOP CANCEL"),
+            36 => (b"STORAGE", b"CHECK FLASH + REBOOT"),
+            37 => (b"NO RELAY", b"TOP TO EXIT"),
+            38 => (b"LOG HELD", b"USE PRIOR PLAYER PIN"),
+            45 => (b"LOG FULL", b""),
+            _ => (b"PDN", b""),
+        };
+        self.centered(19, 3, title);
+        self.centered(55, 1, hint);
         Some(&self.buf)
     }
 }

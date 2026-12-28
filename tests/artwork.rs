@@ -152,7 +152,31 @@ fn compare_with_cpp() {
                 [0, 28, phase, 0, id.into(), 0, 0, 0, 0],
             );
         }
+        n.game.symbol(1020, SymbolEvent::Success);
+        for (t, phase) in [(1020, 0), (1170, 1), (4020, 0)] {
+            compare(
+                c.view(&n, 9001, t),
+                [0, 29, phase, 0, id.into(), 0, 0, 0, 0],
+            );
+        }
     }
-    assert_eq!(count, 160);
+    for digit in 0..10 {
+        let digits = core::array::from_fn(|i| (digit + i as u8) % 10);
+        for cursor in 0..4 {
+            compare(
+                View::pin(digits, cursor),
+                [0, 1, cursor.into(), 0, digit.into(), 0, 0, 0, 0],
+            );
+        }
+    }
+    for state in [22, 23, 25, 27] {
+        let mut n = node(0);
+        n.game.state = state;
+        compare(
+            Controls::default().view(&n, 1, 0),
+            [0, state.into(), 0, 0, 0, 0, 0, 0, 0],
+        );
+    }
+    assert_eq!(count, 219);
     println!("Matched {count} full C++ framebuffers");
 }

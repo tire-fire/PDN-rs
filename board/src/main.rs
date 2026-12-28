@@ -141,7 +141,8 @@ fn main() -> ! {
             delay.delay_millis(1000);
         }
     }
-    draw(millis(), View::splash());
+    let splash = millis();
+    draw(splash, View::splash());
     let make_receiver = || {
         if mode == BootMode::Standalone {
             None
@@ -202,6 +203,10 @@ fn main() -> ! {
         }
         tx.complete(now, &mut node);
         let result = http.consume(&mut reg);
+        if View::holding_splash(splash, now) {
+            delay.delay_millis(2);
+            continue;
+        }
         if !playing && (!online || reg.phase == Phase::Ready) {
             let owner = reg.player.map_or_else(
                 || {
@@ -234,16 +239,14 @@ fn main() -> ! {
                 );
                 rng.read(&mut seeds);
                 node.seed_sequences(seeds);
+                node.game = pdn_link::game::Game::registered(player.hunter, now);
                 node.ring.set_name(&player.name);
                 node.symbol = pdn_link::server::symbol(player.id);
                 node.wire_id = player.legacy_id();
                 node.wire_profile = Some(player.wire_profile());
             }
-            if let Some(j) = &log {
-                node.game.wins = j.stats.wins;
-                node.game.losses = j.stats.losses;
-                node.game.streak = j.stats.streak;
-            } else {
+            // Scores and reaction times are one session, independent of queued records.
+            if log.is_none() {
                 println!("volatile bench session");
             }
 
@@ -407,7 +410,7 @@ fn main() -> ! {
                 if progress.0 > 0 {
                     View::firmware(progress.0, progress.1)
                 } else {
-                    View::registration(&reg)
+                    View::registration(&reg).animated(now)
                 },
             );
             delay.delay_millis(2);

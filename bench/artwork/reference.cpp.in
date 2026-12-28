@@ -27,6 +27,9 @@ struct Display {
         u8g2_SetupBuffer(&screen, pixels, 8, u8g2_ll_hvline_vertical_top_lsb, U8G2_R0);
     }
     void render() {}
+    void drawCenteredText(const char* s, int y) {
+        drawText(s, (128 - static_cast<int>(u8g2_GetUTF8Width(&screen, s))) / 2, y);
+    }
     @driver@
 };
 @stats@
@@ -61,7 +64,40 @@ struct Inputs {
         const int statsIndex = page;
         const bool buttonArmed = page == 1, hasConfirmed = page == 2 || page >= 5;
         const int lastResult = page < 3 ? 0 : (page % 2 ? 1 : -1);
+        Display* d = &display;
+        const std::string nameA, nameB, winnerName;
+        const char* header = page ? "VICTORY" : "DEFEAT";
         switch (state) {
+            case 97: case 98:
+                d->setGlyphMode(state == 97 ? FontMode::NUMBER_GLYPH : FontMode::LOADING_GLYPH);
+                u8g2_DrawGlyph(&d->screen, 0, 14, (state == 97 ? 48 : 0x2630) + page);
+                break;
+            case 1:
+                d->setGlyphMode(FontMode::TEXT)->drawText("Pairing Code", 8, 16);
+                d->setGlyphMode(FontMode::NUMBER_GLYPH);
+                for (int i = 0; i <= page; ++i)
+                    u8g2_DrawGlyph(&d->screen, 20 + i * 24, 40, 48 + ((symbol + i) % 10));
+                break;
+            case 22: { @proposal@ break; }
+            case 23: { @bracket@ break; }
+            case 24: { @watching@ break; }
+            case 25: { @eliminated@ break; }
+            case 26: { @standings@ break; }
+            case 27: { @aborted@ break; }
+            case 29:
+                d->whiteScreen();
+                if (!page) d->setGlyphMode(FontMode::SYMBOL_GLYPH)->renderGlyph(getSymbolGlyph(), 48, 48);
+                break;
+            case 31:
+                d->setGlyphMode(FontMode::TEXT)->drawText("Unable to", 12, 26)->drawText("Locate Asset", 0, 42);
+                break;
+            case 32: d->setGlyphMode(FontMode::TEXT)->drawText("Welcome", 0, 24); break;
+            case 33:
+                d->setGlyphMode(FontMode::TEXT)->drawText("Choose Role", 3, 16);
+                if (page) d->drawButton("HUNTER", 64, 36)->drawText("BOUNTY", 25, 56);
+                else d->drawText("HUNTER", 25, 36)->drawButton("BOUNTY", 64, 56);
+                break;
+            case 34: d->setGlyphMode(FontMode::TEXT)->drawText("Demo", 40, 32); break;
             case 99: display.drawImage(Image(image_stats_card, 60, 64, 0, 0)); break;
             case 0: { @boot@ break; }
             case 6: { @sleep@ break; }
