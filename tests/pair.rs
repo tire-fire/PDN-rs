@@ -10,7 +10,7 @@ struct Fault {
     cut: Option<(u32, u32)>,
     silent: bool,
     omit_ack: bool,
-    late: bool,
+    late: Option<u32>,
     legacy: bool,
 }
 fn pair(f: Fault) -> [Node; 2] {
@@ -35,6 +35,8 @@ fn pair(f: Fault) -> [Node; 2] {
     let mut queue = Vec::<(usize, Frame)>::new();
     let mut draw = [None; 2];
     let mut grace = None;
+    let mut late_results = Vec::new();
+    let mut draw_receipted = false;
     for t in (0..12_000u32).step_by(5) {
         let now = (u32::MAX - 200).wrapping_add(t);
         for i in 0..2 {
@@ -49,6 +51,14 @@ fn pair(f: Fault) -> [Node; 2] {
             assert_eq!(frame.to, [B, A][i]);
             let target = &mut nodes[1 - i];
             target.receive(now, src, frame.data());
+            if i == 1
+                && matches!(
+                    Message::parse(frame.data()),
+                    Some((_, Message::Match(_, _, _, MatchCommand::Receipt)))
+                )
+            {
+                draw_receipted = true;
+            }
             if f.duplicate {
                 target.receive(now, src, frame.data())
             }
@@ -57,8 +67,8 @@ fn pair(f: Fault) -> [Node; 2] {
             if matches!(node.game.state, 14 | 16) && draw[i].is_none() {
                 draw[i] = Some(t);
             }
-            let press = if i == 1 && f.late {
-                u8::from(node.game.state == 16 && t - *grace.get_or_insert(t) == 755)
+            let press = if let (1, Some(delay)) = (i, f.late) {
+                u8::from(node.game.state == 16 && t - *grace.get_or_insert(t) == delay)
             } else {
                 (!f.silent && draw[i].is_some_and(|d| t - d == [150, 450][i])) as u8
             };
@@ -74,12 +84,18 @@ fn pair(f: Fault) -> [Node; 2] {
                         Message::Match(_, _, _, c) => c.code(),
                         _ => 15,
                     };
+                    if i == 0 && draw_receipted {
+                        assert_ne!(cmd, 9, "draw retried after receipt");
+                    }
+                    if i == 1 && f.late.is_some() && matches!(cmd, 9 | 10) {
+                        late_results.push(cmd);
+                    }
                     if f.blackout || f.omit_ack && cmd == 7 {
                         return false;
                     }
                     if !dropped && f.drop_first == cmd {
                         dropped = true;
-                        return f.late;
+                        return f.late.is_some();
                     }
                     if f.legacy && matches!(cmd, 6 | 7) {
                         let mut b = frame.data().to_vec();
@@ -87,9 +103,6 @@ fn pair(f: Fault) -> [Node; 2] {
                         queue.push((i, Frame::try_raw(frame.to, &b).unwrap()));
                     } else {
                         queue.push((i, *frame));
-                    }
-                    if f.late && i == 1 && !f.legacy {
-                        assert_ne!(cmd, 9);
                     }
                     if f.lost_report == cmd && !lost {
                         lost = true;
@@ -100,7 +113,20 @@ fn pair(f: Fault) -> [Node; 2] {
             );
         }
     }
-    println!("first draw {draw:?}");
+    if f.lost_report == 9 {
+        assert!(draw_receipted);
+    }
+    if f.late.is_some() {
+        // The first grace-state tick is 5 ms after entry. At +750 the press
+        // coincides with expiry. At +755 the outcome was already sent.
+        if f.legacy && f.late == Some(750) {
+            assert!(late_results.starts_with(&[9, 10]));
+        } else if f.legacy {
+            assert_eq!(late_results, [10]);
+        } else {
+            assert!(late_results.len() >= 2 && late_results.iter().all(|&c| c == 10));
+        }
+    }
     if f.drop_first != 0 {
         assert!(dropped)
     }
@@ -130,6 +156,13 @@ fn packet_loss() {
             ..Default::default()
         })
     }
+}
+#[test]
+fn draw_receipt_cancels_retry_when_send_completion_is_lost() {
+    win(Fault {
+        lost_report: 9,
+        ..Default::default()
+    });
 }
 #[test]
 fn late_success_and_duplicates() {
@@ -222,16 +255,18 @@ fn rejects_invalid_frames() {
 
 #[test]
 fn late_press_retries_only_the_final_result_with_receipts() {
-    for legacy in [false, true] {
-        let [a, b] = pair(Fault {
-            late: true,
-            legacy,
-            drop_first: if legacy { 0 } else { 10 },
-            ..Default::default()
-        });
-        let remote = a.game.last.unwrap().remote.unwrap();
-        assert!(remote.never);
-        assert_eq!(remote, b.game.last.unwrap().local.unwrap());
-        assert_eq!((a.game.wins, b.game.losses), (1, 1));
+    for delay in [750, 755] {
+        for legacy in [false, true] {
+            let [a, b] = pair(Fault {
+                late: Some(delay),
+                legacy,
+                drop_first: if legacy { 0 } else { 10 },
+                ..Default::default()
+            });
+            let remote = a.game.last.unwrap().remote.unwrap();
+            assert!(remote.never);
+            assert_eq!(remote, b.game.last.unwrap().local.unwrap());
+            assert_eq!((a.game.wins, b.game.losses), (1, 1));
+        }
     }
 }

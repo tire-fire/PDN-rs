@@ -298,6 +298,7 @@ impl Node {
                         peer == from && id == mid && slot != hunter
                     }) {
                         self.pending_draw = None;
+                        self.match_tx = None;
                         self.game.awaiting_receipt = false;
                     }
                     return;

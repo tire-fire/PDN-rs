@@ -233,3 +233,24 @@ fn wire_identity_is_separate_from_the_receipt_capability() {
         }
     }
 }
+
+#[test]
+fn wire_id_keeps_version_variant_and_terminator() {
+    let key = id([255; 16]);
+    assert_eq!(&key, b"ffffffff-ffff-4fff-bfff-ffffffffffff\0");
+    let offer = Frame::command(
+        [1; 6],
+        *b"A012",
+        true,
+        key,
+        MatchCommand::Offer { receipts: true },
+        2,
+    );
+    assert_eq!(
+        &offer.data()[38..],
+        b"A012\0\x01\0\0\0\0\0\0\0\x80\x06\0\0\0\x02"
+    );
+    assert!(
+        matches!(Message::parse(offer.data()),Some((2,Message::Match(k,true,player,MatchCommand::Offer{receipts:true}))) if k==key && player==*b"A012")
+    );
+}

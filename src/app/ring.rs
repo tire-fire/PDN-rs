@@ -388,12 +388,14 @@ mod tests {
     #[test]
     fn shuffled_snapshots_roundtrip() {
         let mut r = Ring::new([1; 6]);
-        for n in [3, 5, 64] {
+        for n in [3, 5, 7, 64] {
             r.count = n;
             for i in 0..n {
-                r.order[i] = ((i * 7 + 1) % n) as u8;
+                r.order[i] = ((i * (n - 1) + 1) % n) as u8;
             }
-            for bits in [0, 1, mask(n), mask(n) & 0xaaaa_5555_aaaa_5555] {
+            assert_eq!(mask(n).count_ones() as usize, n);
+            assert_eq!(r.snapshot(2), 1);
+            for bits in [0, 1, 1 << (n - 1), mask(n), mask(n) & 0xaaaa_5555_aaaa_5555] {
                 assert_eq!(r.eliminated(r.snapshot(bits)), Some(bits));
             }
             if n < 64 {

@@ -316,8 +316,10 @@ mod tests {
                     assert_eq!(sim.d[0].j.count(), count - 16);
                     sim.offline = false;
                 }
-                sim.run("wait 2500").unwrap();
+                sim.run("wait 1000").unwrap();
                 assert_eq!((sim.d[0].node.game.state, sim.d[0].j.count()), (6, 0));
+                sim.run("reboot 0").unwrap();
+                sim.run("expect 0 queued 0").unwrap();
             }
         }
     }
@@ -335,5 +337,8 @@ mod tests {
             sim.run("expect 0 links 0").unwrap();
             assert_eq!(sim.d[0].j.count(), LIMIT);
         }
+        sim.run("upload 0").unwrap();
+        sim.run("cable 0 1").unwrap();
+        sim.run("advance-to 0 13 3000").unwrap();
     }
 }

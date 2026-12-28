@@ -31,6 +31,9 @@ fn play(disconnect: bool) {
                 }
             }
         }
+        if t == 3000 {
+            assert_eq!(nodes[1].game.supporters, 1);
+        }
         for (src, f) in frames.drain(..) {
             for (i, n) in nodes.iter_mut().enumerate() {
                 if i != src && (f.to == mac(i) || f.to == [255; 6]) {

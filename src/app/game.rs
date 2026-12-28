@@ -690,6 +690,7 @@ mod tests {
         let events = g.step(draw.wrapping_add(752), true, 1, None);
         assert_eq!(events.draw, Some(normal(752)));
         assert!(events.never.unwrap().never);
+        assert_eq!(g.average_reaction(), 752);
         assert_eq!((g.state, g.losses, g.records), (17, 1, 1));
     }
     #[test]
