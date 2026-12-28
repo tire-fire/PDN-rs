@@ -85,7 +85,10 @@ fn compare_with_cpp() {
         n.game.matches_played = 789;
         n.game.last_reaction = 1024;
         for (page, value) in [123, 4, 56, 789, 1024, 0, 0].into_iter().enumerate() {
-            compare(c.view(&n, 9001, 0), [f, 8, page as i64, value, 0, 0, 0, 0, 0]);
+            compare(
+                c.view(&n, 9001, 0),
+                [f, 8, page as i64, value, 0, 0, 0, 0, 0],
+            );
             c.button(8, 0, Some(true));
             c.button(8, 0, Some(false));
         }
@@ -99,7 +102,8 @@ fn compare_with_cpp() {
             if page != 0 {
                 n.game.support_event(SupportEvent::Countdown);
             }
-            n.game.step(1, true, u8::from(matches!(page, 2 | 5 | 6)), None);
+            n.game
+                .step(1, true, u8::from(matches!(page, 2 | 5 | 6)), None);
             if page >= 3 {
                 n.game.support_event(if page % 2 == 1 {
                     SupportEvent::Win
@@ -139,10 +143,14 @@ fn compare_with_cpp() {
         let mut n = node(0);
         n.symbol = id;
         n.game.hub(0, None, true);
-        n.game.symbol(1, SymbolEvent::Offered { local: id, fdn: id });
+        n.game
+            .symbol(1, SymbolEvent::Offered { local: id, fdn: id });
         for (t, phase) in [(501, 0), (1002, 2), (1010, 1)] {
             n.game.step(t, true, u8::from(phase == 1), None);
-            compare(c.view(&n, 9001, t), [0, 28, phase, 0, id.into(), 0, 0, 0, 0]);
+            compare(
+                c.view(&n, 9001, t),
+                [0, 28, phase, 0, id.into(), 0, 0, 0, 0],
+            );
         }
     }
     assert_eq!(count, 160);

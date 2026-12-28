@@ -102,7 +102,10 @@ impl Ui {
         let both = boost > 0 && penalty > 0;
         row(12, format_args!("You:{own:4}"));
         if boost > 0 {
-            row(if both { 24 } else { 28 }, format_args!("Boost: {}", boost / 15));
+            row(
+                if both { 24 } else { 28 },
+                format_args!("Boost: {}", boost / 15),
+            );
         }
         if penalty > 0 {
             row(if both { 36 } else { 28 }, format_args!("Pen:+{penalty}"));

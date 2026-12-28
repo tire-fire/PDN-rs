@@ -34,10 +34,13 @@ impl Controls {
         let g = &n.game;
         let mut v = View::game(g, number, [n.links.connected(0), n.links.connected(1)]);
         // Packed PlayerProfile byte 3 is the local allegiance, independent of role.
-        v.faction = n.wire_profile.as_ref().map_or(0, |profile| match profile[3] {
-            id @ 1..=3 => id,
-            _ => 0,
-        });
+        v.faction = n
+            .wire_profile
+            .as_ref()
+            .map_or(0, |profile| match profile[3] {
+                id @ 1..=3 => id,
+                _ => 0,
+            });
         if g.state != 8 {
             self.page = 0;
         }
