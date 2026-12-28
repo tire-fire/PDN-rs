@@ -216,11 +216,7 @@ pub enum Window<'a, 'd> {
 }
 fn address(start: u32, end: u32, off: u32, len: usize) -> Result<u32, Error> {
     let pos = start.checked_add(off).ok_or(Error::Range)?;
-    if !pos.is_multiple_of(4)
-        || !len.is_multiple_of(4)
-        || pos > end
-        || len > (end - pos) as usize
-    {
+    if !pos.is_multiple_of(4) || !len.is_multiple_of(4) || pos > end || len > (end - pos) as usize {
         return Err(Error::Range);
     }
     Ok(pos)
