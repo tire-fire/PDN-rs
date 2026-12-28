@@ -21,6 +21,7 @@ struct Link {
     phase: Phase,
     mac: Mac,
     kind: u8,
+    profile_flag: Option<bool>,
     last: u32,
     started: u32,
     matched: bool,
@@ -31,6 +32,7 @@ struct Link {
 struct Context {
     mac: Mac,
     kind: u8,
+    profile_flag: Option<bool>,
     at: u32,
 }
 pub struct Discovery {
@@ -183,6 +185,19 @@ impl Discovery {
         }
     }
     pub fn context(&mut self, now: u32, mac: Mac, kind: u8) {
+        self.context_with_flag(now, mac, kind, None);
+    }
+    // Keep the caller's profile flag with the radio match through cache eviction.
+    pub(crate) fn profile_flag(&self, j: usize) -> Option<bool> {
+        self.links[j].profile_flag
+    }
+    pub(crate) fn context_with_flag(
+        &mut self,
+        now: u32,
+        mac: Mac,
+        kind: u8,
+        profile_flag: Option<bool>,
+    ) {
         if mac == NONE || mac == self.me || !matches!(kind, 1 | 2) {
             return;
         }
@@ -201,12 +216,20 @@ impl Discovery {
                 oldest = i;
             }
         }
-        self.contexts[slot.unwrap_or(oldest)] = Context { mac, kind, at: now };
+        self.contexts[slot.unwrap_or(oldest)] = Context {
+            mac,
+            kind,
+            at: now,
+            profile_flag,
+        };
         let mut connecting = false;
         for l in &mut self.links {
-            if l.phase == Phase::Connecting && l.mac == mac && l.kind == kind {
-                l.matched = true;
-                connecting = true;
+            if l.mac == mac && l.kind == kind {
+                l.profile_flag = profile_flag;
+                if l.phase == Phase::Connecting {
+                    l.matched = true;
+                    connecting = true;
+                }
             }
         }
         if !connecting {
@@ -240,10 +263,14 @@ impl Discovery {
                     l.phase = Phase::Connecting;
                     l.started = now;
                     l.reply = true;
-                    l.matched = self
+                    if let Some(c) = self
                         .contexts
                         .iter()
-                        .any(|c| c.mac == l.mac && c.kind == l.kind);
+                        .find(|c| c.mac == l.mac && c.kind == l.kind)
+                    {
+                        l.matched = true;
+                        l.profile_flag = c.profile_flag;
+                    }
                 }
                 // Original transition order gives completion priority over timeout.
                 Phase::Connecting if l.matched => {

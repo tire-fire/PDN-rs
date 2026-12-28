@@ -111,16 +111,15 @@ pub struct View {
     number: u16,
     hunter: bool,
     links: [bool; 2],
-    wins: u32,
-    losses: u32,
-    streak: u32,
+    progress: (u16, u16),
     count: u8,
     records: u8,
     raw: Option<i32>,
     boost: u32,
     rank: Option<u8>,
     round: Option<u8>,
-    armed: bool,
+    support_armed: bool,
+    symbol_ready: bool,
     confirmed: bool,
     digits: [u8; 4],
     cursor: u8,
@@ -137,6 +136,12 @@ pub struct View {
     pulse: u8,
 }
 impl View {
+    pub fn recovery() -> Self {
+        Self {
+            state: 36,
+            ..Default::default()
+        }
+    }
     pub fn full() -> Self {
         Self {
             state: 45,
@@ -148,33 +153,35 @@ impl View {
         self
     }
     pub fn game(g: &Game, number: u16, links: [bool; 2]) -> Self {
-        Self {
+        let mut v = Self {
             state: g.state,
             number,
             hunter: g.hunter,
             links,
-            wins: g.wins,
-            losses: g.losses,
-            streak: g.streak,
-            count: g.countdown,
-            records: g.records,
-            raw: g.local.filter(|d| !d.never).map(|d| d.raw),
-            boost: g.local.map_or(0, |d| d.boost),
-            rank: g.tournament.winner,
-            round: g.tournament.index,
-            armed: if g.state == 28 {
-                g.symbol_ready
-            } else {
-                g.armed
-            },
-            confirmed: g.confirmed,
-            digits: [0; 4],
-            cursor: 0,
-            result: g.support_result,
-            stat: g.wins,
-            pulse: g.pulses,
             ..Default::default()
+        };
+        match g.state {
+            7 => v.pulse = g.pulses,
+            8 => v.stat = g.wins,
+            13 => v.count = g.countdown,
+            14..=19 => {
+                if let Some(d) = g.local.filter(|d| !d.never) {
+                    v.raw = Some(d.raw);
+                    v.boost = d.boost;
+                }
+            }
+            20 => v.records = g.records,
+            21 => {
+                v.support_armed = g.armed;
+                v.confirmed = g.confirmed;
+                v.result = g.support_result;
+            }
+            25 => v.round = g.tournament.index,
+            26 => v.rank = g.tournament.winner,
+            28 => v.symbol_ready = g.symbol_ready,
+            _ => {}
         }
+        v
     }
     pub fn registration(r: &crate::app::registration::Registration) -> Self {
         use crate::app::registration::Phase;
@@ -197,9 +204,8 @@ impl View {
     pub fn firmware(done: u16, total: u16) -> Self {
         Self {
             state: 35,
-            wins: done.into(),
-            losses: total.into(),
-            ..Self::pin([0; 4], 0)
+            progress: (done, total),
+            ..Default::default()
         }
     }
     pub fn pin(digits: [u8; 4], cursor: u8) -> Self {
@@ -207,7 +213,7 @@ impl View {
             state: 1,
             digits,
             cursor: cursor.min(3),
-            ..Self::game(&Game::new(false), 0, [false; 2])
+            ..Default::default()
         }
     }
 }
@@ -307,13 +313,47 @@ fn pixel(v: View, age: u32, i: usize, right: bool) -> Rgb {
         26 | 29 => [0, 24, 6],
         25 | 27 => [28, 0, 0],
         20 => [7, 0, 15],
-        21 if v.armed => [21, 10, 0],
+        21 if v.support_armed => [21, 10, 0],
         _ => dim(role, 20),
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Rest,
+    Pin([u8; 4], u8),
+    Welcome([u8; 21], bool),
+    Team(u8, bool),
+    Update(u16, u16),
+    Status(u8),
+    Play(View),
+}
+impl View {
+    fn screen(self) -> Screen {
+        match self.state {
+            1 => Screen::Pin(self.digits, self.cursor),
+            6 => Screen::Rest,
+            32 => Screen::Welcome(self.welcome, self.hunter),
+            33 | 34 => Screen::Team(self.state, self.hunter),
+            35 => Screen::Update(self.progress.0, self.progress.1),
+            30.. => Screen::Status(self.state),
+            _ => Screen::Play(View {
+                support_armed: self.support_armed && !self.confirmed && self.result.is_none(),
+                feedback: false,
+                pulse: 0,
+                rank: None,
+                digits: if self.number == u16::MAX {
+                    self.digits
+                } else {
+                    [0; 4]
+                },
+                ..self
+            }),
+        }
     }
 }
 pub struct Ui {
     buf: [u8; 1024],
-    last: Option<View>,
+    last: Option<Screen>,
     stage: Option<(u8, u8)>,
     entered: u32,
 }
@@ -394,10 +434,11 @@ impl Ui {
         self.text(128usize.saturating_sub(k * units) / 2, y, k, s);
     }
     pub fn render(&mut self, v: View) -> Option<&[u8; 1024]> {
-        if self.last == Some(v) {
+        let visible = v.screen();
+        if self.last == Some(visible) {
             return None;
         }
-        self.last = Some(v);
+        self.last = Some(visible);
         self.buf.fill(0);
         if v.state == 1 {
             self.centered(2, 1, b"PLAYER PIN");
@@ -470,7 +511,7 @@ impl Ui {
                         b"SYMBOL"
                     } else if v.submitted {
                         b"SUBMITTED"
-                    } else if v.armed {
+                    } else if v.symbol_ready {
                         b"BOTTOM BUTTON"
                     } else {
                         b"WAIT FOR FDN"
@@ -511,7 +552,7 @@ impl Ui {
                 21 if v.result.is_some() && !v.confirmed => b"MISSED",
                 21 if v.result.is_some() => b"POSSE",
                 21 if v.confirmed => b"LOCKED",
-                21 if v.armed => b"PRESS",
+                21 if v.support_armed => b"PRESS",
                 21 => b"POSSE",
                 22 => b"JOIN?",
                 23 => b"BRACKET",
@@ -520,7 +561,7 @@ impl Ui {
                 26 if v.victory => b"VICTORY",
                 26 => b"DEFEAT",
                 27 => b"ABORT",
-                28 if v.armed => b"PRESS",
+                28 if v.symbol_ready => b"PRESS",
                 28 => b"SYMBOL",
                 29 => b"MATCH",
                 30 => b"SYNC",
@@ -529,6 +570,7 @@ impl Ui {
                 33 | 34 if v.hunter => b"HUNTER",
                 33 | 34 => b"BOUNTY",
                 35 => b"UPDATE",
+                36 => b"STORAGE",
                 _ => b"PDN",
             };
             let k = if v.state == 13 {
@@ -554,14 +596,14 @@ impl Ui {
                 21 if v.result == Some(true) => write!(info, "CHALLENGER WON"),
                 21 if v.result == Some(false) => write!(info, "CHALLENGER LOST"),
                 21 if v.confirmed => write!(info, "SUPPORT SENT"),
-                21 if v.armed => write!(info, "BACK YOUR PLAYER"),
+                21 if v.support_armed => write!(info, "BACK YOUR PLAYER"),
                 21 => write!(info, "READY"),
                 22 => write!(info, "PRESS TO CONFIRM"),
                 23 => write!(info, "SHOOTOUT"),
-                24 | 25 => write!(info, "PAIR {}", v.round.unwrap_or(0) as u16 + 1),
+                25 => write!(info, "PAIR {}", v.round.unwrap_or(0) as u16 + 1),
                 26 => write!(info, "WINNER"),
                 27 => write!(info, "TOURNAMENT STOPPED"),
-                28 if v.armed => write!(info, "BOTTOM BUTTON"),
+                28 if v.symbol_ready => write!(info, "BOTTOM BUTTON"),
                 28 => write!(info, "WAIT FOR FDN"),
                 29 => write!(info, "SYMBOL ACCEPTED"),
                 30 => write!(info, "LOADING PLAYER"),
@@ -570,8 +612,11 @@ impl Ui {
                 32 => write!(info, "BOUNTY"),
                 33 => write!(info, "TOP SWAP  BOTTOM OK"),
                 34 => write!(info, "DEMO   BOTTOM EXIT"),
-                35 if v.losses > 0 => write!(info, "{} OF {} CHUNKS", v.wins, v.losses),
+                35 if v.progress.1 > 0 => {
+                    write!(info, "{} OF {} CHUNKS", v.progress.0, v.progress.1)
+                }
                 35 => write!(info, "WAIT FOR IMAGE"),
+                36 => write!(info, "CHECK FLASH + REBOOT"),
                 _ => Ok(()),
             };
             if v.state == 32 {

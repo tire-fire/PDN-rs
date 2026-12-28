@@ -206,3 +206,22 @@ fn refused_pass_rearms_only_after_quiet_including_across_clock_wrap() {
     assert_eq!(dst.writes.len(), writes + 1);
     assert_eq!(r.progress().0, 1);
 }
+#[test]
+fn only_a_confirmable_trial_arms_rollback() {
+    use pdn_link::update::BootMode;
+    assert_eq!(BootMode::from_metadata(false, None), BootMode::Standalone);
+    assert_eq!(BootMode::from_metadata(true, None), BootMode::Recovery);
+    assert_eq!(BootMode::from_metadata(true, Some(false)), BootMode::Normal);
+    assert_eq!(BootMode::from_metadata(true, Some(true)), BootMode::Trial);
+}
+
+#[test]
+fn ota_slot_count_and_active_layout_must_match() {
+    use pdn_link::update::{supported_slots, SLOT};
+    assert!(supported_slots(2, 0x10, 0x10000, SLOT));
+    assert!(supported_slots(2, 0x11, 0x3f0000, SLOT));
+    assert!(!supported_slots(3, 0x10, 0x10000, SLOT));
+    assert!(!supported_slots(3, 0x12, 0x10000, SLOT));
+    assert!(!supported_slots(2, 0x11, 0x10000, SLOT));
+    assert!(!supported_slots(2, 0x10, 0x10000, SLOT - 1));
+}

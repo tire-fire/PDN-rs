@@ -1,5 +1,5 @@
 // Single owner of the game, discovery state and bounded reliable sends.
-// A call to send returns the radio delivery result, never just enqueue success.
+// A false send result may still be queued. The board reports completion via delivered().
 use crate::{
     app::game::{Draw, Effects, Game},
     app::messages::*,
@@ -14,18 +14,12 @@ struct Session {
     since: u32,
     ready: bool,
 }
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct PeerContext {
-    pub role: u8,
-    pub player: [u8; 28],
-}
 pub struct Node {
     /// Suspend admission during provisioning or storage backpressure. Discovery,
     /// control messages, outstanding retries and active games keep advancing.
     pub blocked: bool,
     pub reception: Reception,
     last_profile: Option<[u8; 28]>,
-    peer_profiles: [Option<PeerContext>; 2],
     pub wire_id: [u8; 4],
     pub symbol: u8,
     pub wire_profile: Option<[u8; 28]>,
@@ -41,8 +35,6 @@ pub struct Node {
     pub links: Discovery,
     pub game: Game,
     local: Profile,
-    partners: [Option<(Mac, bool)>; 2],
-    early: [Option<(Mac, PeerContext, u32)>; 8],
     context: [Option<Retry>; 2],
     match_tx: Option<Retry>,
     pending_draw: Option<(Mac, Id, bool, Draw, u32)>,
@@ -89,7 +81,6 @@ impl Node {
             blocked: false,
             reception: Reception::default(),
             last_profile: None,
-            peer_profiles: [None; 2],
             wire_id: local.digits(),
             symbol: (local.number % 5) as u8,
             wire_profile: None,
@@ -107,8 +98,6 @@ impl Node {
             links: Discovery::new(mac),
             game: Game::new(local.hunter),
             local,
-            partners: [None; 2],
-            early: [None; 8],
             context: [None; 2],
             match_tx: None,
             pending_draw: None,
@@ -134,14 +123,6 @@ impl Node {
         *s = s.wrapping_add(1).max(1);
         *s
     }
-    pub fn peer_context(&self, j: usize) -> Option<PeerContext> {
-        let ctx = *self.peer_profiles.get(j)?;
-        if self.links.connected(j) && self.links.kind(j) == 1 {
-            ctx
-        } else {
-            None
-        }
-    }
     fn opponent(&self) -> Option<Mac> {
         let j = usize::from(!self.local.hunter);
         if self.links.connected(j) && self.links.kind(j) == 1 && !self.links.ring() {
@@ -158,21 +139,29 @@ impl Node {
         self.match_tx = None;
         self.incoming = None;
     }
-    fn enqueue(&mut self, now: u32, to: Mac, id: Id, cmd: i32, d: Option<Draw>) {
+    fn match_retry_due(&self, now: u32) -> bool {
+        self.match_tx.is_none() && now.wrapping_sub(self.last_match_send) >= 75
+    }
+    fn enqueue_offer(&mut self, now: u32, to: Mac, id: Id) {
+        self.enqueue(
+            now,
+            to,
+            id,
+            self.local.hunter,
+            MatchCommand::Offer { receipts: true },
+        );
+    }
+    fn enqueue(&mut self, now: u32, to: Mac, id: Id, slot: bool, cmd: MatchCommand) {
         self.last_match_send = now;
-        let mut frame = Frame::command(to, self.local, id, cmd, d, self.next(0));
-        frame.identity(self.wire_id);
+        let frame = Frame::command(to, self.wire_id, slot, id, cmd, self.next(0));
         self.match_tx = Some(Retry::new(frame, now));
     }
-    fn send_draw(&mut self, now: u32, peer: Mac, id: Id, slot: bool, draw: Draw) {
-        let profile = Profile {
-            hunter: slot,
-            ..self.local
-        };
-        let cmd = if draw.never { 10 } else { 9 };
-        let frame = Frame::command(peer, profile, id, cmd, Some(draw), self.next(0));
-        self.match_tx = Some(Retry::new(frame, now));
-        self.last_match_send = now;
+    fn receive_draw(&mut self, from: Mac, id: Id, slot: bool, draw: Draw) {
+        self.acknowledge_draw = Some((from, id, slot));
+        // A late legacy press may arrive after its final NEVER_PRESSED.
+        if !self.incoming.is_some_and(|d| d.never) {
+            self.incoming = Some(draw);
+        }
     }
     fn queue_ack(&mut self, from: Mac, bytes: [u8; 3]) {
         if self
@@ -193,7 +182,7 @@ impl Node {
         };
         if matches!(
             Message::parse(q.frame.data()),
-            Some((_, Message::Match(_, _, 7, _)))
+            Some((_, Message::Match(_, _, _, MatchCommand::Accept { .. })))
         ) {
             if status == Status::Delivered {
                 if let Some(s) = self.session.as_mut().filter(|s| !s.ready) {
@@ -296,39 +285,20 @@ impl Node {
         }
         match msg {
             Message::Fdn => self.links.context(now, from, 2),
-            Message::Profile(_, role) => {
-                self.links.context(now, from, 1);
-                let i = self
-                    .early
-                    .iter()
-                    .position(|s| s.is_some_and(|x| x.0 == from))
-                    .or_else(|| self.early.iter().position(Option::is_none))
-                    .unwrap_or_else(|| {
-                        self.early
-                            .iter()
-                            .enumerate()
-                            .max_by_key(|(_, s)| now.wrapping_sub(s.unwrap().2))
-                            .unwrap()
-                            .0
-                    });
-                self.early[i] = Some((
-                    from,
-                    PeerContext {
-                        role,
-                        player: bytes[3..31].try_into().unwrap(),
-                    },
-                    now,
-                ));
+            Message::Profile(profile, _) => {
+                self.links
+                    .context_with_flag(now, from, 1, Some(profile.hunter))
             }
-            Message::Match(id, hunter, cmd, d) => {
+            Message::Match(id, hunter, player, cmd) => {
                 if self.blocked && self.game.state == 8 {
                     return;
                 }
-                if cmd == 11 {
+                if let MatchCommand::Receipt = cmd {
                     if self.pending_draw.is_some_and(|(peer, mid, slot, _, _)| {
                         peer == from && id == mid && slot != hunter
                     }) {
                         self.pending_draw = None;
+                        self.match_tx = None;
                         self.game.awaiting_receipt = false;
                     }
                     return;
@@ -337,48 +307,52 @@ impl Node {
                     if from == peer
                         && match_id == id
                         && hunter != slot
-                        && matches!(cmd, 9 | 10)
                         && !self.duplicate.duplicate(from, seq, now)
                     {
-                        self.acknowledge_draw = Some((from, id, slot));
-                        self.incoming = Some(d);
+                        if let MatchCommand::Result(d) = cmd {
+                            self.receive_draw(from, id, slot, d);
+                        }
                     }
                     return;
                 }
                 if self.opponent() != Some(from) || self.duplicate.duplicate(from, seq, now) {
                     return;
                 }
-                if cmd == 6 {
+                if let MatchCommand::Offer { receipts } = cmd {
                     // A lost match-ID response must not reset a live countdown.
-                    if !self.local.hunter
+                    let repeated_offer = !self.local.hunter
                         && hunter
                         && self.game.state == 13
                         && self
                             .session
-                            .is_some_and(|s| s.ready && s.peer == from && s.id == id)
-                    {
-                        self.enqueue(now, from, id, 7, None);
-                        return;
+                            .is_some_and(|s| s.ready && s.peer == from && s.id == id);
+                    if !repeated_offer {
+                        if self.game.state != 8
+                            || self.session.is_some()
+                            || self.game.records as usize >= crate::shared::journal::LIMIT
+                        {
+                            return;
+                        }
+                        if hunter == self.local.hunter {
+                            self.enqueue(now, from, id, self.local.hunter, MatchCommand::Reject);
+                            return;
+                        }
+                        self.game.awaiting_receipt = receipts;
+                        self.session = Some(Session {
+                            other: player,
+                            peer: from,
+                            id,
+                            since: now,
+                            ready: false,
+                        });
                     }
-                    if self.game.state != 8
-                        || self.session.is_some()
-                        || self.game.records as usize >= crate::shared::journal::LIMIT
-                    {
-                        return;
-                    }
-                    if hunter == self.local.hunter {
-                        self.enqueue(now, from, id, 8, None);
-                        return;
-                    }
-                    self.game.awaiting_receipt = d.boost == DRAW_RECEIPTS;
-                    self.session = Some(Session {
-                        other: bytes[38..42].try_into().unwrap(),
-                        peer: from,
+                    self.enqueue(
+                        now,
+                        from,
                         id,
-                        since: now,
-                        ready: false,
-                    });
-                    self.enqueue(now, from, id, 7, None);
+                        self.local.hunter,
+                        MatchCommand::Accept { receipts: true },
+                    );
                     return;
                 }
                 let Some(s) = self
@@ -391,20 +365,16 @@ impl Node {
                 match cmd {
                     // Legacy ACKs are bound to the active MAC and match ID above.
                     // Only the initiator may accept one. Role is checked on initiation.
-                    7 if self.local.hunter && !s.ready => {
-                        self.game.awaiting_receipt = d.boost == DRAW_RECEIPTS;
-                        s.other.copy_from_slice(&bytes[38..42]);
+                    MatchCommand::Accept { receipts } if self.local.hunter && !s.ready => {
+                        self.game.awaiting_receipt = receipts;
+                        s.other = player;
                         s.ready = true;
                         self.match_tx = None;
                         self.game.start(now);
                     }
-                    8 if self.local.hunter && !s.ready => self.clear(),
-                    9 | 10 if s.ready && hunter != self.local.hunter => {
-                        self.acknowledge_draw = Some((from, id, self.local.hunter));
-                        self.incoming = Some(Draw {
-                            never: d.never || self.incoming.is_some_and(|v| v.never),
-                            ..d
-                        });
+                    MatchCommand::Reject if self.local.hunter && !s.ready => self.clear(),
+                    MatchCommand::Result(d) if s.ready && hunter != self.local.hunter => {
+                        self.receive_draw(from, id, self.local.hunter, d);
                     }
                     _ => {}
                 }
@@ -457,20 +427,7 @@ impl Node {
             if self.context[j].is_some_and(|r| Some(r.frame.to) != peer) {
                 self.context[j] = None
             }
-            if self.partners[j].is_some_and(|(m, _)| Some(m) != peer) {
-                self.partners[j] = None;
-                self.peer_profiles[j] = None;
-            }
             if let Some(mac) = peer {
-                if let Some(&(_, h, _)) = self
-                    .early
-                    .iter()
-                    .flatten()
-                    .find(|(m, _, t)| *m == mac && now.wrapping_sub(*t) <= 100)
-                {
-                    self.peer_profiles[j] = Some(h);
-                    self.partners[j] = Some((mac, h.player[2] == 1))
-                }
                 if refresh && j == 1 && self.links.peer(0) == peer {
                     self.context[j] = None;
                 } else if request.is_some() || refresh {
@@ -500,7 +457,7 @@ impl Node {
             && self.session.is_none()
             && (self.game.records as usize) < crate::shared::journal::LIMIT
         {
-            if let Some(m) = peer.filter(|m| self.partners[0] == Some((*m, false))) {
+            if let Some(m) = peer.filter(|_| self.links.profile_flag(0) == Some(false)) {
                 let id = id(random());
                 self.session = Some(Session {
                     peer: m,
@@ -509,20 +466,20 @@ impl Node {
                     since: now,
                     ready: false,
                 });
-                self.enqueue(now, m, id, 6, None);
+                self.enqueue_offer(now, m, id);
             }
         }
         let j = usize::from(!self.local.hunter);
-        let role = peer.and_then(|mac| self.partners[j].filter(|p| p.0 == mac).map(|p| p.1));
+        let role = peer.and(self.links.profile_flag(j));
         let fdn = self.links.connected(0) && self.links.kind(0) == 2;
         if self.session.is_none() && !(self.blocked && self.game.state == 8) {
             self.game.hub(now, role, fdn);
         }
-        let down = self.partners[1 - j]
-            .filter(|(_, h)| {
-                *h == self.local.hunter && self.links.connected(1 - j) && !self.links.ring()
-            })
-            .map(|x| x.0);
+        let down = self.links.peer(1 - j).filter(|_| {
+            self.links.profile_flag(1 - j) == Some(self.local.hunter)
+                && self.links.connected(1 - j)
+                && !self.links.ring()
+        });
         self.posse
             .topology(peer.filter(|_| role == Some(self.local.hunter)), down);
         self.game.supporters = self.posse.count();
@@ -567,51 +524,60 @@ impl Node {
             }
         }
         if let Some(s) = self.session.filter(|s| !s.ready && self.local.hunter) {
-            if self.match_tx.is_none() && now.wrapping_sub(self.last_match_send) >= 75 {
-                self.enqueue(now, s.peer, s.id, 6, None);
+            if self.match_retry_due(now) {
+                self.enqueue_offer(now, s.peer, s.id);
             }
         }
         if self.session.is_some_and(|s| s.ready) && self.game.state == 8 {
             self.clear();
         }
         if let Some((peer, id, slot)) = self.acknowledge_draw.take() {
-            let profile = Profile {
-                hunter: slot,
-                ..self.local
-            };
-            let mut frame = Frame::command(peer, profile, id, 11, None, self.next(0));
-            frame.identity(self.wire_id);
+            let frame = Frame::command(
+                peer,
+                self.wire_id,
+                slot,
+                id,
+                MatchCommand::Receipt,
+                self.next(0),
+            );
             send(&frame);
         }
-        // A send completion alone cannot prove the remote game saw the result.
-        // Keep retrying through finalization until the peer receipts this draw.
+        // Retry for up to 2 s unless the peer acknowledges the result first.
         let target = duel.or_else(|| {
             self.session
                 .filter(|s| s.ready)
                 .map(|s| (s.peer, s.id, self.local.hunter))
         });
         if let Some((peer, id, slot)) = target {
-            for d in [effects.draw, effects.never].into_iter().flatten() {
-                // Legacy late presses emit a draw followed by NEVER_PRESSED.
-                if d.never && effects.draw.is_some() {
-                    if let Some(mut q) = self.match_tx.take() {
-                        q.frame.identity(self.wire_id);
-                        send(&q.frame.expand());
-                    }
+            // Receipts identify the match, not an individual outcome. Only legacy
+            // peers need a provisional late press before the final NEVER_PRESSED.
+            if duel.is_none() && !self.game.awaiting_receipt && effects.never.is_some() {
+                if let Some(d) = effects.draw {
+                    let frame = Frame::command(
+                        peer,
+                        self.wire_id,
+                        slot,
+                        id,
+                        MatchCommand::Result(d),
+                        self.next(0),
+                    );
+                    send(&frame);
                 }
+            }
+            if let Some(d) = effects.never.or(effects.draw) {
                 self.pending_draw = Some((peer, id, slot, d, now));
-                self.send_draw(now, peer, id, slot, d);
+                self.enqueue(now, peer, id, slot, MatchCommand::Result(d));
             }
         }
         if let Some((peer, id, slot, draw, start)) = self.pending_draw {
             if now.wrapping_sub(start) > 2000 {
                 self.pending_draw = None;
-            } else if self.match_tx.is_none() && now.wrapping_sub(self.last_match_send) >= 75 {
-                self.send_draw(now, peer, id, slot, draw);
+                self.match_tx = None;
+            } else if self.match_retry_due(now) {
+                self.enqueue(now, peer, id, slot, MatchCommand::Result(draw));
             }
         }
         if let Some(q) = &mut self.match_tx {
-            q.frame.identity(self.wire_id);
             let status = q.poll(now, &mut send);
             if status != Status::Waiting {
                 self.finish_match_send(now, status);

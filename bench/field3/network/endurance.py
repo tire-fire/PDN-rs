@@ -24,7 +24,7 @@ def finish():
 
 
 def drain(n):
-    # Allow one request per batch of at most 16 in the Rust CLI.
+    # Repeat explicit uploads for adapters that drain a single batch at a time.
     return ("checkpair 0 1\nhttp online\n" + "upload 0\nupload 1\n" * ((n + 15) // 16)
             + "wait 2000\nexpect 0 queued 0\nexpect 1 queued 0\nsynced 0\nsynced 1\n")
 

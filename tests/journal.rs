@@ -6,12 +6,14 @@ const OWNER: [u8; 16] = [1; 16];
 struct Mem {
     bytes: Vec<u8>,
     budget: usize,
+    reads: usize,
 }
 impl Mem {
     fn blank() -> Self {
         Self {
             bytes: vec![0xff; SIZE as usize],
             budget: usize::MAX,
+            reads: 0,
         }
     }
     fn reboot(&mut self) -> Journal {
@@ -26,6 +28,7 @@ impl Mem {
 }
 impl Flash for Mem {
     fn read(&mut self, off: u32, b: &mut [u8]) -> Result<(), Error> {
+        self.reads += 1;
         let i = off as usize;
         b.copy_from_slice(&self.bytes[i..i + b.len()]);
         Ok(())
@@ -295,4 +298,16 @@ fn registered_duel_recovers_and_uploads_matching_wire_ids() {
         assert_eq!(j.count(), usize::from(code != 200));
         assert_eq!(j.stats.wins, 1)
     }
+}
+
+#[test]
+fn full_bank_open_needs_no_extra_row_reads() {
+    let (mut empty, _) = setup(0);
+    let (mut full, _) = setup(LIMIT as u32);
+    empty.reads = 0;
+    full.reads = 0;
+    assert_eq!(empty.reboot().count(), 0);
+    assert_eq!(full.reboot().count(), LIMIT);
+    assert!(empty.reads > LIMIT);
+    assert_eq!(full.reads, empty.reads);
 }

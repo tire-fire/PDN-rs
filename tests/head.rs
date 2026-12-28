@@ -135,3 +135,73 @@ fn bracket_retries_after_a_one_second_blackout() {
     assert!(recovered);
     assert_eq!(tick(&mut h, &mut r, &mut g, 5003)[1], 2);
 }
+
+#[test]
+fn missing_winner_reports_abort_and_reopen_without_unplugging() {
+    let mut h = Head::default();
+    let mut r = Ring::new(H);
+    let mut g = Game::new(true);
+    tick(&mut h, &mut r, &mut g, 0);
+    let mut confirm = [0; 21];
+    confirm[0] = 11;
+    confirm[3..9].copy_from_slice(&M);
+    h.receive(1, M, &confirm, &mut r, &mut g);
+    let bracket = tick(&mut h, &mut r, &mut g, 2);
+    h.receive(3, M, &[12, 1, bracket[2]], &mut r, &mut g);
+    let start = tick(&mut h, &mut r, &mut g, 5003);
+    assert_eq!(start[1], 2);
+    h.receive(5004, M, &[12, 2, start[2]], &mut r, &mut g);
+    for t in [7004, 9005, 11006] {
+        g.step(t, true, 0, None);
+    }
+    g.step(
+        11206,
+        true,
+        1,
+        Some(Draw {
+            raw: 100,
+            boost: 0,
+            never: false,
+        }),
+    );
+    g.step(11207, true, 0, None);
+    g.step(11208, true, 0, None);
+    assert_eq!(g.state, 25);
+    assert!(tick(&mut h, &mut r, &mut g, 25003).is_empty());
+    assert_eq!(tick(&mut h, &mut r, &mut g, 25004)[1], 5);
+    assert_eq!(g.state, 27);
+    g.step(27005, true, 0, None);
+    assert_eq!(tick(&mut h, &mut r, &mut g, 27006)[1], 6);
+    assert_eq!(g.state, 22);
+}
+
+#[test]
+fn silent_winner_and_head_rejoin_after_lost_reports() {
+    let (mut head, mut ring, mut game) = (Head::default(), Ring::new(H), Game::new(true));
+    let (mut member, mut peer) = (Ring::new(M), Game::new(false));
+    let closed = tick(&mut head, &mut ring, &mut game, 0);
+    member.receive(0, H, H, &closed, &mut peer);
+    let confirm = member.tick(1, true, true, &mut peer).unwrap();
+    head.receive(1, M, &confirm, &mut ring, &mut game);
+    for now in [2, 5003] {
+        let packet = tick(&mut head, &mut ring, &mut game, now);
+        let ack = member.receive(now, H, H, &packet, &mut peer).unwrap();
+        head.receive(now, M, &ack, &mut ring, &mut game);
+    }
+    for t in [7004, 9005, 11006, 15007] {
+        game.step(t, true, 0, None);
+        peer.step(t, true, 0, None);
+    }
+    // The member won on silence. Drop all copies of its report.
+    assert!(member.result(&peer, 9).is_some());
+    assert!(tick(&mut head, &mut ring, &mut game, 25003).is_empty());
+    let abort = tick(&mut head, &mut ring, &mut game, 25004);
+    assert_eq!(abort[1], 5);
+    member.receive(25004, H, H, &abort, &mut peer);
+    assert_eq!((game.state, peer.state), (27, 27));
+    game.step(27005, true, 0, None);
+    peer.step(27005, true, 0, None);
+    let proposal = tick(&mut head, &mut ring, &mut game, 27006);
+    member.receive(27006, H, H, &proposal, &mut peer);
+    assert_eq!((game.state, peer.state), (22, 22));
+}

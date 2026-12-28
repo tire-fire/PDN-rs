@@ -98,7 +98,7 @@ fn names_follow_macs_and_surviving_confirmations_move_with_their_owner() {
 fn blocked_nodes_retry_context_without_admitting_games() {
     use pdn_link::{
         node::Node,
-        radio::{Frame, Message, Profile},
+        radio::{Frame, MatchCommand, Message, Profile},
     };
     let a = Profile {
         hunter: true,
@@ -126,7 +126,14 @@ fn blocked_nodes_retry_context_without_admitting_games() {
                 assert!(contexts[i] >= 2, "failed context must be retried");
                 assert!(nodes[i].links.connected(i));
             }
-            let init = Frame::command(mac(1), a, pdn_link::radio::id([1; 16]), 6, None, 1);
+            let init = Frame::command(
+                mac(1),
+                a.digits(),
+                a.hunter,
+                pdn_link::radio::id([1; 16]),
+                MatchCommand::Offer { receipts: true },
+                1,
+            );
             nodes[1].receive(t, mac(0), init.data());
         }
         for (i, node) in nodes.iter_mut().enumerate() {

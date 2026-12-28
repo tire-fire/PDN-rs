@@ -1710,10 +1710,8 @@ name = "pdn-io"
 version = "0.1.0"
 dependencies = [
  "embassy-net",
- "embassy-time",
  "embassy-time-queue-utils",
  "embedded-hal 1.0.0",
- "embedded-io-async 0.7.0",
  "embedded-tls",
  "esp-alloc",
  "esp-bootloader-esp-idf",

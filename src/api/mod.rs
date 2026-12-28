@@ -362,7 +362,7 @@ fn headers(buf: &[u8]) -> Result<(u16, usize, bool)> {
     }
     Ok((code, end + 4, chunks))
 }
-/// Accepts a fixed-length response, or an EOF-delimited one after a clean close.
+/// Without Content-Length the caller must wait for clean EOF before parsing.
 pub fn response(buf: &[u8]) -> Result<(u16, &[u8])> {
     let (status, offset, chunks) = headers(buf)?;
     if chunks {
@@ -370,8 +370,7 @@ pub fn response(buf: &[u8]) -> Result<(u16, &[u8])> {
     }
     Ok((status, &buf[offset..]))
 }
-/// Decode a complete HTTP response in caller storage. The validation pass
-/// leaves a partial response intact for a future receive.
+/// Wait for clean EOF on unframed bodies. Incomplete chunks remain intact.
 pub fn response_in_place(buf: &mut [u8]) -> Result<(u16, &[u8])> {
     let (status, offset, chunks) = headers(buf)?;
     let body = &mut buf[offset..];
@@ -492,8 +491,6 @@ pub fn encode_matches(batch: &[Match], out: &mut [u8]) -> Result<usize> {
     }
     Ok(w.used)
 }
-/// Bit i means the server rejected entry i. On any malformed or unrelated
-/// rejection the entire batch remains pending. Unknown reason codes survive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rejection<'a> {
     pub index: usize,
@@ -531,9 +528,11 @@ fn rejection<'a>(mut b: &'a [u8], batch: &[Match]) -> Result<Rejection<'a>> {
     }
     Ok(r)
 }
+/// Bit i marks rejected entry i. Malformed or unrelated rejections leave the batch pending.
 pub fn upload_result(status: u16, body: &[u8], batch: &[Match]) -> Result<u128> {
     upload_rejections(status, body, batch, |_| {})
 }
+/// Returns the same rejection mask as upload_result and reports each rejection.
 pub fn upload_rejections<'a>(
     status: u16,
     body: &'a [u8],

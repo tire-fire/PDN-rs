@@ -37,3 +37,20 @@ Every pull request runs the locked release tests, native CLI build, Rust 1.85.0 
 For Rust, run `cargo fmt --all --check`, `cargo fmt --manifest-path board/Cargo.toml --all --check`, `git ls-files -z 'bench/*.rs' | xargs -0 -r rustfmt --edition 2021 --check` and `cargo clippy --locked --all-targets -- -D warnings`. Run board Clippy from the board directory with the Xtensa toolchain.
 
 For C++, run `bash bench/run.sh` before `bash scripts/check-cpp.sh origin/main` with Clang 18. This uses the original PDN diff checker, formatting and tidy rules. The checker compares all maintained C++ files with the PR base and excludes the vendored reference tree under bench/cli-src/reference. The native compile database covers the simulator translation units. Header-only files without a matching translation unit receive the original checker's format and source checks.
+
+## Provisioning and recovery
+
+See [the trust model](THREAT_MODEL.md) before building for an event. Online builds need
+`PDN_BASE_URL` (HTTPS), `PDN_CA_DER` (file path), `PDN_LEAF_SHA256` (exact leaf DER digest),
+`PDN_SSID` and `PDN_PASSWORD`. PR builds omit them. The receiver also requires
+`PDN_UPDATE_ELF`, `PDN_UPDATE_LENGTH`, `PDN_UPDATE_SHA256` and `PDN_SIGNING_KEY_DIGEST`.
+Digests use 64 hexadecimal characters.
+
+Without an OTA metadata partition, a standalone bench disables firmware reception.
+Boot storage initialization failure or an indeterminate OTA state displays a storage warning. Check
+the partition table and boot metadata before restarting. A genuine pending trial
+keeps watchdog rollback enabled until confirmation.
+
+In a Rust shootout, equal effective times use the same winner as two silent players
+(the higher sorted MAC). The head aborts a missing result after 20 seconds. Members time out after 25 seconds without progression.
+Ordinary duel ties keep their previous behavior.

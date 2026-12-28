@@ -289,3 +289,47 @@ fn spectator_and_standings_render_names_and_local_result() {
     let (_, win) = tournament(b"ALPHA", b"BETA", 3);
     assert_ne!(&win[..640], &loss[..640]);
 }
+#[test]
+fn only_visible_changes_redraw() {
+    let mut g = Game::new(true);
+    g.state = 13;
+    let mut ui = Ui::default();
+    let view = |g: &Game| View::game(g, 42, [true, false]);
+    assert!(ui.render(view(&g)).is_some());
+    g.wins += 1;
+    g.records = 7;
+    assert!(ui.render(view(&g)).is_none());
+    g.countdown = 2;
+    assert!(ui.render(view(&g)).is_some());
+    assert!(ui.render(View::firmware(1, 4)).is_some());
+    assert!(ui.render(View::firmware(1, 4)).is_none());
+    assert!(ui.render(View::firmware(2, 4)).is_some());
+    assert!(ui.render(View::recovery()).is_some());
+}
+#[test]
+fn invisible_links_and_pair_index_do_not_refresh_the_display() {
+    let mut g = Game::new(true);
+    let mut ui = Ui::default();
+    g.state = 6;
+    assert!(ui.render(View::game(&g, 1, [true, false])).is_some());
+    assert!(ui.render(View::game(&g, 1, [false, false])).is_none());
+    g.state = 24;
+    g.tournament.index = Some(0);
+    assert!(ui.render(View::game(&g, 1, [true, false])).is_some());
+    g.tournament.index = Some(1);
+    assert!(ui.render(View::game(&g, 1, [true, false])).is_none());
+}
+
+#[test]
+fn a_locked_supporter_disarms_without_redrawing() {
+    use pdn_link::game::SupportEvent;
+    let mut g = Game::new(true);
+    let mut ui = Ui::default();
+    g.state = 21;
+    g.support_event(SupportEvent::Countdown);
+    g.step(10, true, 1, None);
+    let v = View::game(&g, 1, [true, false]);
+    assert!(ui.render(v).is_some());
+    g.support_event(SupportEvent::Draw);
+    assert!(ui.render(View::game(&g, 1, [true, false])).is_none());
+}
