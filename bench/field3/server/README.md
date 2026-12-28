@@ -1,6 +1,6 @@
 # Server boundary tests
 
-Run `bash run.sh` from this directory with a Rust 2021 compiler, Python 3, Bash and GCC/G++. By default the sources are at `../../cli-src`. Set PDN_SRC to an absolute snapshot path to use a packaged copy. If several adapters run concurrently, first build the native objects once using the parent runner. The C++ target must use stock comms-rewrite rather than the optional PR control.
+Run `bash run.sh` from this directory with a Rust 2021 compiler, Python 3, Bash and GCC/G++. By default the sources are at `../../cli-src`. Set PDN_SRC to an absolute snapshot path to use a packaged copy. If several adapters run concurrently, first build the native objects once using the parent runner. The bundled C++ target includes the local gameplay fixes. The server cases also run against the original pinned snapshot.
 
 ## Shared inputs and pass rule
 
@@ -12,11 +12,11 @@ The acceptance policy in compare.py asks for a successful current session for re
 
 | Workload | C++ | Rust |
 |---|---:|---:|
-| PIN lookup | 9/14 | 13/14 |
-| Single pending match | 15/16 | 14/16 |
-| Combined | 24/30 | 27/30 |
+| PIN lookup | 9/14 | 14/14 |
+| Single pending match | 15/16 | 16/16 |
+| Combined | 24/30 | 30/30 |
 
-Both pass 21 cases. C++ returns to PIN after a transient 429, 503 or two disconnects. Rust can retry those. C++ also accepts a valid 10.5-second reply during its failure page, after the 10-second fetch timer expired. A first attempt lasting 60 seconds followed by a good response recovers in the Rust session for both operations. C++ has already left the tested state. Rust misses repeated valid three-second PIN responses and nine-second upload responses because of shorter per-attempt limits. The C++ driver permits an additional transport retry per application request, allowing recovery after four disconnects. The Rust failure preserves the record. No case demonstrated deletion without an observed 2xx.
+Rust accepts the three-second PIN lookup and nine-second upload on the first attempt. Each PIN attempt gets up to four seconds within the fetch deadline. Each upload can reconnect once on a dropped transfer using the same payload. Four drops therefore recover on the fifth transfer, while four explicit 503 responses still leave the record pending. The six C++ failures cover a transient 429, a transient 503, two disconnects, a late PIN reply and two initial blackouts.
 
 ## Fidelity
 

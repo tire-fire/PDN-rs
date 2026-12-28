@@ -14,4 +14,4 @@ Run `bash run.sh` with Python 3, G++ 17-capable and rustc in PATH. The harness r
 
 ## Observations
 
-C++ passed 24 of 24. Rust passed 20 of 24. Rust accepted two preauthorized images with older or equal build timestamps. The C++ store refused both before erasing. When all three passes of the same rejected image arrived continuously, Rust began three attempts and C++ began one. Rust confirmed at 15,000 ms while C++ confirmed on the first tick strictly beyond 10,000 ms. A reset after 12 seconds therefore kept the candidate on C++ and restored the previous slot on Rust. The latter is conservative rollback and differs from the requested confirmation window.
+Both implementations passed 24 of 24. Each rejected the two older or equal builds before erasing, erased once across three continuous passes of a refused image and confirmed a healthy trial at 10,001 ms. The Rust adapter supplies the same running descriptor as the C++ fixture through the production timestamp parser. Real boards read their own application descriptor.

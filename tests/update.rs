@@ -1,9 +1,12 @@
 use pdn_link::{
     journal::{Error, Flash},
-    update::{Receiver, Seed, FRAME, SLOT},
+    update::{BuildTime, Receiver, Seed, FRAME, SLOT},
 };
 const ID: [u8; 32] = [33; 32];
 const LEN: u32 = 8192;
+fn running() -> BuildTime {
+    BuildTime::parse(b"2026-06-10", b"09:10:11").unwrap()
+}
 struct Slot {
     data: Vec<u8>,
     fault: Option<u32>,
@@ -50,6 +53,8 @@ fn stream() -> (Vec<u8>, Vec<Vec<u8>>) {
     }
     src.data[0] = 0xe9;
     src.data[32..36].copy_from_slice(&0xabcd5432u32.to_le_bytes());
+    src.data[112..121].copy_from_slice(b"09:10:11\0");
+    src.data[128..140].copy_from_slice(b"Jun 11 2026\0");
     src.data[176..208].copy_from_slice(&ID);
     let mut s = Seed::new(0, ID, LEN).unwrap();
     let mut wire = [0; FRAME];
@@ -73,7 +78,7 @@ fn stream() -> (Vec<u8>, Vec<Vec<u8>>) {
 fn reorder_loss_duplicate_retransmit_header_last() {
     let (src, p) = stream();
     let mut dst = Slot::new();
-    let mut r = Receiver::new(ID, LEN).unwrap();
+    let mut r = Receiver::new(ID, LEN, running()).unwrap();
     for i in [4, 0, 2, 2, 4, 3, 5] {
         assert!(!r.receive(0, &p[i], &mut dst).unwrap());
     }
@@ -98,7 +103,7 @@ fn reorder_loss_duplicate_retransmit_header_last() {
 fn malformed_missing_unauthorized_and_expiry() {
     let (_, p) = stream();
     let mut dst = Slot::new();
-    let mut r = Receiver::new(ID, LEN).unwrap();
+    let mut r = Receiver::new(ID, LEN, running()).unwrap();
     for n in 0..p[0].len() {
         r.receive(0, &p[0][..n], &mut dst).unwrap();
     }
@@ -116,15 +121,15 @@ fn malformed_missing_unauthorized_and_expiry() {
     assert!(!r.receive(5000, &p[1], &mut dst).unwrap());
     assert_eq!(r.progress(), (0, 6));
     for len in [0, 4096, 8193, SLOT + 4096, u32::MAX] {
-        assert!(Receiver::new(ID, len).is_err());
+        assert!(Receiver::new(ID, len, running()).is_err());
     }
-    assert!(Receiver::new([0; 32], LEN).is_err());
+    assert!(Receiver::new([0; 32], LEN, running()).is_err());
 }
 #[test]
 fn rejection_interruption_and_corrupt_readback_keep_header_blank() {
     let (src, p) = stream();
     for fault in [None, Some(4), Some(0)] {
-        let mut r = Receiver::new(ID, LEN).unwrap();
+        let mut r = Receiver::new(ID, LEN, running()).unwrap();
         let mut dst = Slot::new();
         for f in &p {
             r.receive(0, f, &mut dst).unwrap();
@@ -150,4 +155,54 @@ fn rejection_interruption_and_corrupt_readback_keep_header_blank() {
         assert_eq!(dst.data[0], 255);
         assert!(!r.verify_and_stage(&mut dst, |_, _| true).unwrap());
     }
+}
+
+#[test]
+fn newer_before_erase_requires_a_valid_descriptor_timestamp() {
+    let (_, mut packets) = stream();
+    let header = &mut packets[0];
+    for (date, time, admitted) in [
+        ("Jun  9 2026", "23:59:59", false),
+        ("Jun 10 2026", "09:10:11", false),
+        ("2026-06-10", "09:10:11", false),
+        ("Jun 10 2026", "09:10:12", true),
+        ("2026-06-10", "09:11:00", true),
+        ("Feb 29 2027", "00:00:00", false),
+        ("Feb 29 2028", "00:00:00", true),
+        ("Dec 31 2027", "24:00:00", false),
+        ("Jun 11 2026!", "09:10:11", false),
+        ("", "", false),
+    ] {
+        let data = &mut header[39..];
+        data[112..144].fill(0);
+        data[112..112 + time.len()].copy_from_slice(time.as_bytes());
+        data[128..128 + date.len()].copy_from_slice(date.as_bytes());
+        let mut dst = Slot::new();
+        let mut r = Receiver::new(ID, LEN, running()).unwrap();
+        r.receive(0, header, &mut dst).unwrap();
+        assert_eq!(dst.writes.len(), usize::from(admitted), "{date} {time}");
+    }
+}
+
+#[test]
+fn refused_pass_rearms_only_after_quiet_including_across_clock_wrap() {
+    let (_, p) = stream();
+    let mut dst = Slot::new();
+    let mut r = Receiver::new(ID, LEN, running()).unwrap();
+    let start = u32::MAX - 1000;
+    for frame in &p {
+        r.receive(start, frame, &mut dst).unwrap();
+    }
+    assert!(!r.verify_and_stage(&mut dst, |_, _| false).unwrap());
+    r.refuse(start);
+    assert_eq!(r.progress().0, 0);
+    let writes = dst.writes.len();
+    for (t, i) in [(5000, 2), (10000, 0), (15000, 4)] {
+        r.receive(start.wrapping_add(t), &p[i], &mut dst).unwrap();
+        assert_eq!(dst.writes.len(), writes);
+    }
+    r.receive(start.wrapping_add(20001), &p[0], &mut dst)
+        .unwrap();
+    assert_eq!(dst.writes.len(), writes + 1);
+    assert_eq!(r.progress().0, 1);
 }

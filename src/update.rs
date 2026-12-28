@@ -79,7 +79,67 @@ impl Seed {
     }
 }
 
+/// Lexicographic UTC order of the ESP application descriptor fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BuildTime(u16, u16, u16, u16, u16, u16);
+
+impl BuildTime {
+    pub fn parse(date: &[u8], time: &[u8]) -> Option<Self> {
+        fn number(bytes: &[u8]) -> Option<u16> {
+            bytes
+                .iter()
+                .all(u8::is_ascii_digit)
+                .then(|| core::str::from_utf8(bytes).ok()?.parse().ok())?
+        }
+        // IDF uses __DATE__ (including space-padded days), esp-rs defaults to ISO.
+        let (year, month, day) = match date {
+            [_, _, _, b' ', _, _, b' ', _, _, _, _] => {
+                let month = b"JanFebMarAprMayJunJulAugSepOctNovDec"
+                    .chunks_exact(3)
+                    .position(|m| m == &date[..3])? as u16
+                    + 1;
+                let d = &date[4..6];
+                (
+                    number(&date[7..])?,
+                    month,
+                    number(d.strip_prefix(b" ").unwrap_or(d))?,
+                )
+            }
+            [_, _, _, _, b'-', _, _, b'-', _, _] => (
+                number(&date[..4])?,
+                number(&date[5..7])?,
+                number(&date[8..])?,
+            ),
+            _ => return None,
+        };
+        let days = match month {
+            2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            1..=12 => 31,
+            _ => return None,
+        };
+        if year == 0 || day == 0 || day > days || !matches!(time, [_, _, b':', _, _, b':', _, _]) {
+            return None;
+        }
+        let (h, m, s) = (
+            number(&time[..2])?,
+            number(&time[3..5])?,
+            number(&time[6..])?,
+        );
+        (h < 24 && m < 60 && s < 60).then_some(Self(year, month, day, h, m, s))
+    }
+
+    fn from_header(data: &[u8]) -> Option<Self> {
+        fn field(bytes: &[u8]) -> Option<&[u8]> {
+            Some(&bytes[..bytes.iter().position(|&b| b == 0)?])
+        }
+        Self::parse(field(data.get(128..144)?)?, field(data.get(112..128)?)?)
+    }
+}
+
 pub struct Receiver {
+    running: BuildTime,
     image: Image,
     first: [u8; CHUNK],
     written: [u32; WORDS],
@@ -88,9 +148,14 @@ pub struct Receiver {
     stopped: bool,
 }
 impl Receiver {
-    pub fn new(expected_elf_id: [u8; 32], expected_length: u32) -> Result<Self> {
+    pub fn new(
+        expected_elf_id: [u8; 32],
+        expected_length: u32,
+        running: BuildTime,
+    ) -> Result<Self> {
         Ok(Self {
             image: Image::new(expected_elf_id, expected_length)?,
+            running,
             first: [0; CHUNK],
             written: [0; WORDS],
             count: 0,
@@ -104,8 +169,19 @@ impl Receiver {
     pub fn progress(&self) -> (u16, u16) {
         (self.count, self.image.chunks)
     }
+    /// This receiver is pinned to one image. Ignore subsequent passes until
+    /// the sender goes quiet, then allow a fresh attempt.
+    pub fn refuse(&mut self, now: u32) {
+        self.stopped = true;
+        self.last = now;
+        self.count = 0;
+    }
     pub fn tick(&mut self, now: u32) {
-        if !self.ready() && self.count != 0 && now.wrapping_sub(self.last) > 5000 {
+        if self.count < self.image.chunks
+            && (self.stopped || self.count != 0)
+            && now.wrapping_sub(self.last) > 5000
+        {
+            self.stopped = false;
             self.count = 0;
             self.written.fill(0);
         }
@@ -114,8 +190,7 @@ impl Receiver {
     /// progress without making a partial image bootable.
     pub fn receive(&mut self, now: u32, wire: &[u8], inactive: &mut impl Flash) -> Result<bool> {
         self.tick(now);
-        if self.stopped
-            || self.ready()
+        if self.ready()
             || wire.len() <= 39
             || wire[0] != 16
             || wire[1..33] != self.image.id
@@ -128,6 +203,13 @@ impl Receiver {
         if index >= self.image.chunks || data.len() != self.image.len(index) {
             return Ok(false);
         }
+        if self.stopped || self.count != 0 {
+            // Duplicates still prove this broadcast is active.
+            self.last = now;
+        }
+        if self.stopped {
+            return Ok(false);
+        }
         let word = index as usize / 32;
         let bit = 1u32 << (index % 32);
         if self.written[word] & bit != 0 {
@@ -138,6 +220,7 @@ impl Receiver {
             if data[0] != 0xe9
                 || data[32..36] != 0xabcd5432u32.to_le_bytes()
                 || data[176..208] != self.image.id
+                || BuildTime::from_header(data).is_none_or(|stamp| stamp <= self.running)
             {
                 return Ok(false);
             }
@@ -231,7 +314,7 @@ pub fn running_image(f: &mut impl Flash) -> Result<([u8; 32], u32)> {
 }
 
 pub fn trial_ready(start: u32, now: u32) -> bool {
-    now.wrapping_sub(start) >= 15_000
+    now.wrapping_sub(start) > 10_000
 }
 
 /// ESP-IDF ota_select_entry_t. Keep the prior boot record intact. Publish

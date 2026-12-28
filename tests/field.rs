@@ -4,12 +4,15 @@ use pdn_link::{
     crash::{Details, Fault},
     journal::{Error, Flash},
     service::{bounded, drive, pause, Job},
-    update::{running_image, trial_ready, Receiver, Seed, CHUNK, FRAME, SLOT},
+    update::{running_image, trial_ready, BuildTime, Receiver, Seed, CHUNK, FRAME, SLOT},
 };
 use std::{cell::Cell, future::poll_fn, task::Poll};
 
 const ID: [u8; 32] = [0x41; 32];
 const LEN: usize = 8192;
+fn running() -> BuildTime {
+    BuildTime::parse(b"2026-06-10", b"09:10:11").unwrap()
+}
 struct Slot(Vec<u8>);
 impl Flash for Slot {
     fn read(&mut self, off: u32, out: &mut [u8]) -> Result<(), Error> {
@@ -35,6 +38,8 @@ fn image() -> Slot {
     data[1] = 1;
     data[28..32].copy_from_slice(&256u32.to_le_bytes());
     data[32..36].copy_from_slice(&0xabcd5432u32.to_le_bytes());
+    data[112..121].copy_from_slice(b"09:10:11\0");
+    data[128..140].copy_from_slice(b"Jun 11 2026\0");
     data[176..208].copy_from_slice(&ID);
     data[4096..4098].copy_from_slice(&[0xe7, 2]);
     Slot(data)
@@ -116,13 +121,13 @@ fn interrupted_transfer_restarts_at_header_after_every_cut() {
     let packets = frames();
     for cut in 1..=packets.len() {
         let mut slot = Slot(vec![0; LEN]);
-        let mut rx = Receiver::new(ID, LEN as u32).unwrap();
+        let mut rx = Receiver::new(ID, LEN as u32, running()).unwrap();
         for f in &packets[..cut] {
             rx.receive(0, f, &mut slot).unwrap();
         }
         assert_eq!(&slot.0[..4], &[0xff; 4]);
         // Simulate resetting the receiver with only the inactive flash retained.
-        let mut boot = Receiver::new(ID, LEN as u32).unwrap();
+        let mut boot = Receiver::new(ID, LEN as u32, running()).unwrap();
         for f in &packets[cut..] {
             boot.receive(1, f, &mut slot).unwrap();
         }
@@ -149,7 +154,7 @@ fn mock_verifier_rejection_keeps_unsigned_and_wrong_key_slots_unbootable() {
     let trusted = image().0;
     for kind in ["unsigned", "wrong-key", "accepted"] {
         let mut slot = Slot(vec![0xff; LEN]);
-        let mut rx = Receiver::new(ID, LEN as u32).unwrap();
+        let mut rx = Receiver::new(ID, LEN as u32, running()).unwrap();
         let mut packets = frames();
         match kind {
             "unsigned" => packets[4096 / CHUNK][39 + 4096 % CHUNK] = 0xff,
@@ -175,10 +180,10 @@ fn mock_verifier_rejection_keeps_unsigned_and_wrong_key_slots_unbootable() {
 #[test]
 fn trial_confirmation_requires_full_elapsed_time() {
     let start = u32::MAX - 4000;
-    for elapsed in [0, 4001, 14999, 15000, 15001] {
+    for elapsed in [0, 4001, 9999, 10000, 10001, 12000, 14999, 15000, 15001] {
         assert_eq!(
             trial_ready(start, start.wrapping_add(elapsed)),
-            elapsed >= 15000
+            elapsed > 10000
         );
     }
 }
@@ -248,6 +253,20 @@ fn stalled_request_yields_once_per_loop_and_expires_across_wrap() {
         assert_eq!(done.get(), elapsed == 8);
     }
 }
+#[test]
+fn slow_transfers_and_reconnects_share_a_single_deadline() {
+    let fetch = Job::Fetch(*b"0007");
+    let upload = Job::Upload(1);
+    assert!(fetch.exchange_timeout(0) > 3000);
+    assert!(upload.exchange_timeout(0) > 9000);
+    for elapsed in [0, 1_000, 8_000, 9_100] {
+        assert!(elapsed + fetch.exchange_timeout(elapsed) + 300 < 10_000);
+        assert!(elapsed + upload.exchange_timeout(elapsed) + 300 + 510 < 10_000);
+    }
+    assert_eq!(fetch.exchange_timeout(10_000), 0);
+    assert_eq!(upload.exchange_timeout(10_000), 0);
+}
+
 #[test]
 fn retry_budget_is_bounded_and_upload_retries_stay_with_game() {
     for job in [Job::Crash, Job::Fetch(*b"0001")] {

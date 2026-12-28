@@ -43,7 +43,9 @@ impl Flash for Mem {
 mod storage {
     use super::*;
     pub fn receiver() -> Option<Receiver> {
-        Some(Receiver::new([65; 32], 8192).unwrap())
+        // The running descriptor matches current.date and current.time in cpp.cpp.
+        let running = pdn_link::update::BuildTime::parse(b"Jun 10 2026", b"09:10:11")?;
+        Receiver::new([65; 32], 8192, running).ok()
     }
 }
 struct Store {

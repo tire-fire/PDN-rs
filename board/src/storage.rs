@@ -8,7 +8,7 @@ use esp_bootloader_esp_idf::{
 };
 use pdn_link::{
     journal::{self, Error, Flash},
-    update::{Receiver, SLOT},
+    update::{BuildTime, Receiver, SLOT},
 };
 use sha2::{Digest, Sha256};
 pub struct Region<'a, 'd>(FlashRegion<'a, 'd>);
@@ -148,6 +148,10 @@ pub fn receiver() -> Option<Receiver> {
     Receiver::new(
         hash(option_env!("PDN_UPDATE_ELF")?)?,
         option_env!("PDN_UPDATE_LENGTH")?.parse().ok()?,
+        BuildTime::parse(
+            crate::ESP_APP_DESC.date().as_bytes(),
+            crate::ESP_APP_DESC.time().as_bytes(),
+        )?,
     )
     .ok()
 }
