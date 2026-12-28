@@ -4,11 +4,13 @@ mod airlink;
 mod effects;
 mod fault;
 mod net;
+mod recovery;
 mod storage;
 mod verify;
 use pdn_link::{
     journal::{Error, Journal, Stats},
     server::{Phase, Registration},
+    service::Job,
     ui::{Controls, Ui, View},
     update::{Seed, FRAME},
 };
@@ -155,12 +157,18 @@ fn main() -> ! {
     let mut worker = core::pin::pin!(http.run(&mut wifi, &air));
     let tx = airlink::Tx::new();
     let mut tx_run = core::pin::pin!(tx.run(&air, &mut sender));
-    if online {
-        let raw = esp_hal::system::reset_reason().map_or(0, |r| r as u8);
-        if let Some(report) = fault_record.report(raw, env!("CARGO_PKG_VERSION")) {
+    let raw = esp_hal::system::reset_reason().map_or(0, |r| r as u8);
+    let report = fault_record.report(raw, env!("CARGO_PKG_VERSION"));
+    let mut recovery = store
+        .as_mut()
+        .and_then(|s| recovery::Recovery::start(s, report).ok());
+    if recovery.is_none() && online {
+        if let Some(report) = report {
             http.crash(&report, mac.as_bytes().try_into().unwrap());
         }
     }
+    use esp_hal::usb::usb_serial_jtag::UsbSerialJtag;
+    let mut usb = UsbSerialJtag::new(p.USB_DEVICE, p.GPIO20, p.GPIO19, Default::default()).ok();
     let mut reg = Registration::default();
     let mut firmware = make_receiver();
     let mut held = None;
@@ -206,6 +214,18 @@ fn main() -> ! {
         }
         tx.complete(now, &mut node);
         let result = http.consume(&mut reg);
+        if let (Some(r), Some(s)) = (&mut recovery, &mut store) {
+            if let Some((job, ok)) = result {
+                r.complete(s, now, job, ok);
+            }
+            let mut buf = [0; 64];
+            if let Some(n) = usb.as_mut().and_then(|u| u.read_buffered(&mut buf).ok()) {
+                r.serial(s, &buf[..n]);
+            }
+            if online && ((!playing && reg.phase == Phase::Pin) || node.game.state == 6) {
+                r.pump(s, now, &http, mac.as_bytes().try_into().unwrap());
+            }
+        }
         if View::holding_splash(splash, now) {
             delay.delay_millis(2);
             continue;
@@ -259,7 +279,7 @@ fn main() -> ! {
             playing = true;
             uploading = online && log.as_ref().is_some_and(|j| j.count() > 0);
         }
-        if let Some((count, accepted)) = result {
+        if let Some((Job::Upload(count), accepted)) = result {
             if let (Some(j), Some(mut f)) = (&mut log, store.as_mut().and_then(|s| s.log())) {
                 let ok = accepted && j.ack(&mut f, count).is_ok();
                 uploading = ok && j.count() > 0;

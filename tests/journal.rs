@@ -311,3 +311,94 @@ fn full_bank_open_needs_no_extra_row_reads() {
     assert!(empty.reads > LIMIT);
     assert_eq!(full.reads, empty.reads);
 }
+
+#[test]
+fn original_and_extended_partitions_reserve_only_the_known_tail() {
+    use pdn_link::shared::layout::*;
+    let rows = [
+        ("nvs", 1, 2, 0x9000, 0x5000, 0),
+        ("otadata", 1, 0, 0xe000, 0x2000, 0),
+        ("ota_0", 0, 16, 0x10000, 0x3e0000, 0),
+        ("ota_1", 0, 17, 0x3f0000, 0x3e0000, 0),
+        ("coredump", 1, 3, 0x7d0000, 0x10000, 0),
+        ("nvs_keys", 1, 4, 0x7e0000, 0x1000, 0),
+        ("pdnlog", 1, 0x40, 0x7e1000, 0x18000, 0),
+    ];
+    for n in [6, 7] {
+        assert!(supported(0x800000, n, |i, p| rows[i] == p));
+        assert!(!supported(0x400000, n, |i, p| rows[i] == p));
+        assert!(!supported(0x800000, n, |i, p| i != 5 && rows[i] == p));
+    }
+    assert!(!supported(0x800000, 9, |_, _| true));
+    assert_eq!(AUX - START, SIZE);
+    assert!(END - AUX >= 3 * 4096);
+}
+
+#[test]
+fn cpp_queue_replays_only_unacknowledged_matches_after_power_loss() {
+    use pdn_link::shared::legacy::Queue;
+    // First 512 bytes of an ESP-IDF v5.2.2 nvs_partition_gen.py image.
+    let mut nvs = Mem::blank();
+    nvs.bytes[..512].copy_from_slice(include_bytes!("fixtures/matches.bin"));
+    let original = nvs.bytes.clone();
+    let mut aux = Mem::blank();
+    let mut q = Queue::open(&mut nvs).unwrap();
+    let first = q.read(&mut nvs).unwrap();
+    assert!(first.body[..first.len].starts_with(br#"{"matches":[{"match_id":"first""#));
+    assert!(!q.advance(&mut aux, &first, false).unwrap());
+    aux.budget = 4;
+    assert_eq!(q.advance(&mut aux, &first, true), Err(Error::Io));
+    aux.budget = usize::MAX;
+    let mut q = Queue::open(&mut nvs).unwrap();
+    assert!(!q.advance(&mut aux, &first, false).unwrap());
+    assert!(q.advance(&mut aux, &first, true).unwrap());
+    let mut q = Queue::open(&mut nvs).unwrap();
+    assert!(q.advance(&mut aux, &first, false).unwrap());
+    let second = q.read(&mut nvs).unwrap();
+    assert!(second.body[..second.len].starts_with(br#"{"matches":[{"match_id":"second""#));
+    assert!(q.advance(&mut aux, &second, true).unwrap());
+    assert!(!q.pending());
+    assert_eq!(nvs.bytes, original);
+    nvs.bytes[170] ^= 1;
+    let q = Queue::open(&mut nvs).unwrap();
+    assert!(matches!(q.read(&mut nvs), Err(Error::Corrupt)));
+}
+
+#[test]
+fn crash_history_survives_power_loss_and_retains_last_ten() {
+    use pdn_link::app::history::{Command, History};
+    use pdn_link::crash::from_s3;
+    let mut f = Mem::blank();
+    let mut h = History::open(&mut f).unwrap();
+    let r = from_s3(7, 0, 900, "build").unwrap();
+    h.append(&mut f, &r).unwrap();
+    f.budget = 20;
+    assert_eq!(h.append(&mut f, &r), Err(Error::Io));
+    f.budget = usize::MAX;
+    let mut h = History::open(&mut f).unwrap();
+    h.append(&mut f, &r).unwrap();
+    assert_eq!(h.pending(&mut f).unwrap().unwrap().record().number, 1);
+    h.ack(&mut f, 1).unwrap();
+    let mut h = History::open(&mut f).unwrap();
+    assert_eq!(h.pending(&mut f).unwrap().unwrap().record().number, 3);
+    for _ in 4..=25 {
+        h.append(&mut f, &r).unwrap();
+    }
+    let h = History::open(&mut f).unwrap();
+    assert_eq!(h.numbers(), 16..=25);
+    for i in h.numbers() {
+        let saved = h.get(&mut f, i).unwrap().unwrap();
+        assert_eq!(saved.record().number, i);
+        assert_eq!(saved.record().uptime_ms, 900);
+        h.ack(&mut f, i).unwrap();
+    }
+    assert!(h.pending(&mut f).unwrap().is_none());
+    let mut cmd = Command::default();
+    assert_eq!(
+        b"badcrashlog\ncrashlog\r\nCRASHLOG\n"
+            .iter()
+            .filter(|&&b| cmd.feed(b))
+            .count(),
+        2
+    );
+}

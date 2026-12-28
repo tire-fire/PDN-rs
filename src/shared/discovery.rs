@@ -1,10 +1,10 @@
 //! Both PDN jacks, driven by one owner. 0 is OUTPUT, 1 is INPUT.
 //! The radio layer validates and decodes context profiles before calling context().
 use super::serial::{encode, Hello, Parser};
-#[path = "roster.rs"]
-mod roster;
 #[path = "cable.rs"]
 mod cable;
+#[path = "roster.rs"]
+mod roster;
 type Mac = [u8; 6];
 const NONE: Mac = [0; 6];
 const PDN: u8 = 1;

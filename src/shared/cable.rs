@@ -108,9 +108,8 @@ impl Discovery {
             return Some([frame; 2]);
         };
         let mut down: Hello = frame[3..17].try_into().unwrap();
-        down[13] = (p.len.saturating_sub(1) as u8) << 2
-            | u8::from(self.ring()) << 1
-            | u8::from(p.echo);
+        down[13] =
+            (p.len.saturating_sub(1) as u8) << 2 | u8::from(self.ring()) << 1 | u8::from(p.echo);
         let mut up = down;
         up[7..].fill(0);
         if self.chain(1) {
