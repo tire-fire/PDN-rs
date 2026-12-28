@@ -22,3 +22,35 @@ impl crate::api::Legacy {
         }
     }
 }
+
+pub struct UploadBatch {
+    rows: [crate::api::Legacy; 16],
+    count: usize,
+}
+impl UploadBatch {
+    pub fn read(
+        journal: &crate::shared::journal::Journal,
+        flash: &mut impl crate::shared::journal::Flash,
+    ) -> Result<Self, crate::shared::journal::Error> {
+        let mut rows = [crate::api::Legacy::unpack([0; 72]); 16];
+        let count = journal.count().min(rows.len());
+        for (i, row) in rows[..count].iter_mut().enumerate() {
+            *row = crate::api::Legacy::unpack(journal.get(flash, i)?);
+        }
+        Ok(Self { rows, count })
+    }
+    pub fn rows(&self) -> &[crate::api::Legacy] {
+        &self.rows[..self.count]
+    }
+    /// Return the body range. Its end is the complete request length.
+    pub fn request(
+        &self,
+        host: &str,
+        out: &mut [u8],
+    ) -> Result<core::ops::Range<usize>, crate::api::Error> {
+        let mut body = [0; 4096];
+        let n = crate::api::encode_legacy(self.rows(), &mut body)?;
+        let end = crate::api::put(host, &body[..n], out)?;
+        Ok(end - n..end)
+    }
+}

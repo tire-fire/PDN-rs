@@ -126,8 +126,14 @@ async fn exchange(wifi: &mut WifiController<'_>, req: &[u8], out: &mut [u8]) -> 
         }
         conn.flush().await.ok()?;
         let mut used = 0;
-        while used < out.len() {
-            let n = match conn.read(&mut out[used..]).await {
+        loop {
+            let mut probe = [0; 1];
+            let buf = if used == out.len() {
+                &mut probe[..]
+            } else {
+                &mut out[used..]
+            };
+            let n = match conn.read(buf).await {
                 Ok(n) => n,
                 Err(TlsError::ConnectionClosed) => 0,
                 Err(_) => return None,
@@ -135,9 +141,11 @@ async fn exchange(wifi: &mut WifiController<'_>, req: &[u8], out: &mut [u8]) -> 
             if n == 0 {
                 return Some(used);
             }
+            if used == out.len() {
+                return None;
+            }
             used += n;
         }
-        None
     });
     core::future::poll_fn(|cx| {
         let _ = runner.as_mut().poll(cx);
@@ -195,11 +203,9 @@ impl ClientQueue {
     pub fn consume(&self, reg: &mut server::Registration) -> Option<(usize, bool)> {
         let (job, status, n) = self.result.take()?;
         match job {
-            Job::Fetch(pin) if reg.pin == pin && reg.phase == server::Phase::Fetch => {
-                let _ = reg.respond(super::millis(), status, &self.reply.borrow()[..n]);
-            }
+            Job::Fetch(pin) => reg.fetched(super::millis(), pin, status, &self.reply.borrow()[..n]),
             Job::Upload(k) => return Some((k, (200..300).contains(&status))),
-            _ => {}
+            Job::Crash => {}
         }
         None
     }
@@ -211,15 +217,9 @@ impl ClientQueue {
         if self.busy() || j.count() == 0 {
             return None;
         }
-        let mut items = [server::Legacy::unpack([0; 72]); 16];
-        let count = j.count().min(items.len());
-        for (i, v) in items[..count].iter_mut().enumerate() {
-            *v = server::Legacy::unpack(j.get(f, i).ok()?)
-        }
-        let mut body = [0; 4096];
-        let n = server::encode_legacy(&items[..count], &mut body).ok()?;
-        let n = server::put(BASE, &body[..n], &mut *self.request.borrow_mut()).ok()?;
-        self.enqueue(Job::Upload(count), n);
+        let batch = server::UploadBatch::read(j, f).ok()?;
+        let body = batch.request(BASE, &mut *self.request.borrow_mut()).ok()?;
+        self.enqueue(Job::Upload(batch.rows().len()), body.end);
         Some(())
     }
     pub async fn run(
@@ -258,7 +258,8 @@ impl ClientQueue {
                 )
                 .await;
                 if wifi.is_connected() {
-                    let _ = bounded(wifi.disconnect_async(), super::millis, 300).await;
+                    let _ =
+                        bounded(wifi.disconnect_async(), super::millis, Job::DISCONNECT_MS).await;
                 }
                 let _ = wifi.set_config(&wifi::Config::Station(Default::default()));
                 let (status, body) = response

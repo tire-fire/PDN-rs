@@ -7,7 +7,7 @@ mod net;
 mod storage;
 mod verify;
 use pdn_link::{
-    journal::{Journal, Stats},
+    journal::{Error, Journal, Stats},
     server::{Phase, Registration},
     ui::{Controls, Ui, View},
     update::{Seed, FRAME},
@@ -202,7 +202,7 @@ fn main() -> ! {
         tx.complete(now, &mut node);
         let result = http.consume(&mut reg);
         if !playing && (!online || reg.phase == Phase::Ready) {
-            if let Some(player) = reg.player {
+            let owner = if let Some(player) = reg.player {
                 node = Node::new(
                     mac.as_bytes().try_into().unwrap(),
                     Profile {
@@ -212,27 +212,33 @@ fn main() -> ! {
                 );
                 rng.read(&mut seeds);
                 node.seed_sequences(seeds);
-            }
-            let mut owner = [0; 16];
-            owner[..2].copy_from_slice(&number.to_le_bytes());
-            if let Some(player) = reg.player {
-                owner = player.id;
                 node.ring.set_name(&player.name);
                 node.symbol = pdn_link::server::symbol(player.id);
                 node.wire_id = player.legacy_id();
                 node.wire_profile = Some(player.wire_profile());
-            }
-            log = store
+                player.id
+            } else {
+                let mut owner = [0; 16];
+                owner[..2].copy_from_slice(&number.to_le_bytes());
+                owner
+            };
+            log = match store
                 .as_mut()
                 .and_then(|s| s.log())
-                .and_then(|mut f| Journal::open(&mut f, owner).ok());
+                .ok_or(Error::Io)
+                .and_then(|mut f| Journal::open(&mut f, owner))
+            {
+                Ok(j) => Some(j),
+                Err(error) if online => {
+                    reg.storage_failure(now, error);
+                    continue;
+                }
+                Err(_) => None,
+            };
             if let Some(j) = &log {
-                node.game.records = j.count() as u8;
                 node.game.wins = j.stats.wins;
                 node.game.losses = j.stats.losses;
                 node.game.streak = j.stats.streak;
-            } else if online {
-                panic!("pdnlog unavailable or owned by another player with pending records")
             } else {
                 println!("volatile bench session");
             }
@@ -250,13 +256,14 @@ fn main() -> ! {
                     node.game.upload_response(now, ok);
                     retry = if ok { None } else { Some(now) };
                 }
-                node.game.records = j.count() as u8;
             }
         }
+        if let Some(j) = &log {
+            node.game.records = j.count() as u8;
+        }
         let full = node.game.state == 8
-            && log
-                .as_ref()
-                .is_some_and(|j| j.count() == pdn_link::journal::LIMIT);
+            && log.is_some()
+            && node.game.records as usize == pdn_link::journal::LIMIT;
         if online && full && retry.is_none_or(|t| now.wrapping_sub(t) > 5000) {
             uploading = true;
         }
@@ -296,12 +303,7 @@ fn main() -> ! {
                 0
             };
             let prior = reg.phase;
-            if prior == Phase::Firmware && click[0] {
-                reg.reset(now);
-                seed = None;
-            } else {
-                reg.tick(now, click[0], click[1], age);
-            }
+            reg.tick(now, click[0], click[1], age);
             if prior == Phase::Pin && reg.phase != Phase::Pin {
                 firmware = None;
                 if reg.phase == Phase::Firmware
@@ -315,7 +317,11 @@ fn main() -> ! {
                         .and_then(|(id, len)| Seed::new(now, id, len).ok());
                 }
             }
+            if reg.phase == Phase::Firmware && seed.is_none() {
+                reg.phase = Phase::RelayUnavailable;
+            }
             if reg.phase == Phase::Pin && prior != Phase::Pin {
+                seed = None;
                 firmware = make_receiver();
             }
             if reg.phase == Phase::Fetch {
@@ -445,7 +451,7 @@ fn main() -> ! {
             }
             if uploading && !http.busy() {
                 if let (Some(j), Some(mut f)) = (&log, store.as_mut().and_then(|s| s.log())) {
-                    if j.count() == 0 || http.upload(j, &mut f).is_none() {
+                    if http.upload(j, &mut f).is_none() {
                         uploading = false;
                         node.game.upload_response(now, j.count() == 0);
                         retry = Some(now);

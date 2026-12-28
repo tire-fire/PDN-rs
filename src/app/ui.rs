@@ -1,5 +1,5 @@
 // SSD1306, horizontal addressing. Each byte covers eight vertical pixels.
-use crate::app::game::Game;
+use crate::app::game::{Game, SymbolDisplay};
 use core::fmt::{self, Write};
 
 /// Debounced edges arrive independently from the two physical buttons.
@@ -63,10 +63,14 @@ impl Controls {
             }
             28 => {
                 v.stat = u32::from(n.symbol);
-                v.loading = g.symbol_loading;
-                v.blink = !g.symbol_visible;
-                v.submitted = g.symbol_sent.is_some();
-                v.feedback = g.symbol_sent.is_some_and(|t| now.wrapping_sub(t) <= 100);
+                match g.display {
+                    SymbolDisplay::Loading => v.loading = true,
+                    SymbolDisplay::Blinking(on) => v.blink = !on,
+                    SymbolDisplay::Submitted(at) => {
+                        v.submitted = true;
+                        v.feedback = now.wrapping_sub(at) <= 100;
+                    }
+                }
             }
             _ => {}
         }
@@ -194,6 +198,9 @@ impl View {
             Phase::ChooseTeam => 33,
             Phase::Demo => 34,
             Phase::Firmware => 35,
+            Phase::RelayUnavailable => 37,
+            Phase::Owner => 38,
+            Phase::Storage => 36,
         };
         if let Some(p) = r.player {
             v.welcome.copy_from_slice(&p.name[..21]);
@@ -317,43 +324,39 @@ fn pixel(v: View, age: u32, i: usize, right: bool) -> Rgb {
         _ => dim(role, 20),
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Screen {
-    Rest,
-    Pin([u8; 4], u8),
-    Welcome([u8; 21], bool),
-    Team(u8, bool),
-    Update(u16, u16),
-    Status(u8),
-    Play(View),
-}
 impl View {
-    fn screen(self) -> Screen {
+    fn screen(self) -> Self {
+        let mut visible = Self {
+            state: self.state,
+            ..Self::default()
+        };
         match self.state {
-            1 => Screen::Pin(self.digits, self.cursor),
-            6 => Screen::Rest,
-            32 => Screen::Welcome(self.welcome, self.hunter),
-            33 | 34 => Screen::Team(self.state, self.hunter),
-            35 => Screen::Update(self.progress.0, self.progress.1),
-            30.. => Screen::Status(self.state),
-            _ => Screen::Play(View {
-                support_armed: self.support_armed && !self.confirmed && self.result.is_none(),
-                feedback: false,
-                pulse: 0,
-                rank: None,
-                digits: if self.number == u16::MAX {
-                    self.digits
-                } else {
-                    [0; 4]
-                },
-                ..self
-            }),
+            1 => {
+                visible.digits = self.digits;
+                visible.cursor = self.cursor;
+            }
+            6 => {}
+            32 => visible.welcome = self.welcome,
+            33 | 34 => visible.hunter = self.hunter,
+            35 => visible.progress = self.progress,
+            30.. => {}
+            _ => {
+                visible = self;
+                visible.support_armed &= !self.confirmed && self.result.is_none();
+                visible.feedback = false;
+                visible.pulse = 0;
+                visible.rank = None;
+                if self.number != u16::MAX {
+                    visible.digits = [0; 4];
+                }
+            }
         }
+        visible
     }
 }
 pub struct Ui {
     buf: [u8; 1024],
-    last: Option<Screen>,
+    last: Option<View>,
     stage: Option<(u8, u8)>,
     entered: u32,
 }
@@ -434,11 +437,11 @@ impl Ui {
         self.text(128usize.saturating_sub(k * units) / 2, y, k, s);
     }
     pub fn render(&mut self, v: View) -> Option<&[u8; 1024]> {
-        let visible = v.screen();
-        if self.last == Some(visible) {
+        let v = v.screen();
+        if self.last == Some(v) {
             return None;
         }
-        self.last = Some(visible);
+        self.last = Some(v);
         self.buf.fill(0);
         if v.state == 1 {
             self.centered(2, 1, b"PLAYER PIN");
@@ -556,13 +559,10 @@ impl Ui {
                 21 => b"POSSE",
                 22 => b"JOIN?",
                 23 => b"BRACKET",
-                24 => b"WATCH",
                 25 => b"OUT",
                 26 if v.victory => b"VICTORY",
                 26 => b"DEFEAT",
                 27 => b"ABORT",
-                28 if v.symbol_ready => b"PRESS",
-                28 => b"SYMBOL",
                 29 => b"MATCH",
                 30 => b"SYNC",
                 31 => b"RETRY",
@@ -571,6 +571,8 @@ impl Ui {
                 33 | 34 => b"BOUNTY",
                 35 => b"UPDATE",
                 36 => b"STORAGE",
+                37 => b"NO RELAY",
+                38 => b"LOG HELD",
                 _ => b"PDN",
             };
             let k = if v.state == 13 {
@@ -603,19 +605,17 @@ impl Ui {
                 25 => write!(info, "PAIR {}", v.round.unwrap_or(0) as u16 + 1),
                 26 => write!(info, "WINNER"),
                 27 => write!(info, "TOURNAMENT STOPPED"),
-                28 if v.symbol_ready => write!(info, "BOTTOM BUTTON"),
-                28 => write!(info, "WAIT FOR FDN"),
                 29 => write!(info, "SYMBOL ACCEPTED"),
                 30 => write!(info, "LOADING PLAYER"),
                 31 => write!(info, "FETCH FAILED"),
-                32 if v.hunter => write!(info, "HUNTER"),
-                32 => write!(info, "BOUNTY"),
                 33 => write!(info, "TOP SWAP  BOTTOM OK"),
                 34 => write!(info, "DEMO   BOTTOM EXIT"),
                 35 if v.progress.1 > 0 => {
                     write!(info, "{} OF {} CHUNKS", v.progress.0, v.progress.1)
                 }
-                35 => write!(info, "WAIT FOR IMAGE"),
+                35 => write!(info, "SENDING  TOP CANCEL"),
+                37 => write!(info, "TOP TO EXIT"),
+                38 => write!(info, "USE PRIOR PLAYER PIN"),
                 36 => write!(info, "CHECK FLASH + REBOOT"),
                 _ => Ok(()),
             };

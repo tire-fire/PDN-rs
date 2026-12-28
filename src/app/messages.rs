@@ -1,6 +1,6 @@
 //! ESP32-S3 game wire format.
 use super::game::Draw;
-use crate::shared::transport::{Frame, Mac, Packet};
+use crate::shared::transport::{Frame, Mac};
 // The match ID handshake has no boost. Legacy peers send zero.
 pub const DRAW_RECEIPTS: u32 = 0x80000000;
 pub type Id = [u8; 37];
@@ -101,23 +101,19 @@ impl Message {
         }
     }
 }
-impl<const N: usize> Packet<N> {
-    pub(crate) fn profile_bytes(&mut self, p: [u8; 28]) {
-        if self.data().len() == 31 && self.data()[0] == 15 {
-            self.data_mut()[3..31].copy_from_slice(&p)
-        }
-    }
-}
 impl Frame {
     pub fn profile(to: Mac, p: Profile, role: u8, seq: u8) -> Self {
-        let mut b = [0; 57];
-        b[0] = 15;
-        b[1] = seq;
-        b[2] = role;
-        b[3..5].copy_from_slice(&p.number.to_le_bytes());
-        b[5] = p.hunter as u8;
-        b[15..19].copy_from_slice(&p.digits());
-        Self::raw(to, &b[..31])
+        let mut profile = [0; 28];
+        profile[..2].copy_from_slice(&p.number.to_le_bytes());
+        profile[2] = p.hunter as u8;
+        profile[12..16].copy_from_slice(&p.digits());
+        Self::wire_profile(to, profile, role, seq)
+    }
+    pub(crate) fn wire_profile(to: Mac, profile: [u8; 28], role: u8, seq: u8) -> Self {
+        let mut b = [0; 31];
+        b[..3].copy_from_slice(&[15, seq, role]);
+        b[3..].copy_from_slice(&profile);
+        Self::raw(to, &b)
     }
     pub fn command(
         to: Mac,

@@ -431,10 +431,11 @@ impl Node {
                 if refresh && j == 1 && self.links.peer(0) == peer {
                     self.context[j] = None;
                 } else if request.is_some() || refresh {
-                    let mut f = Frame::profile(mac, self.local, role, self.next(1));
-                    if let Some(profile) = self.wire_profile {
-                        f.profile_bytes(profile);
-                    }
+                    let seq = self.next(1);
+                    let f = match self.wire_profile {
+                        Some(p) => Frame::wire_profile(mac, p, role, seq),
+                        None => Frame::profile(mac, self.local, role, seq),
+                    };
                     self.context[j] = Some(Retry::new(f, now));
                 }
             }
@@ -480,8 +481,11 @@ impl Node {
                 && self.links.connected(1 - j)
                 && !self.links.ring()
         });
-        self.posse
-            .topology(peer.filter(|_| role == Some(self.local.hunter)), down);
+        self.posse.topology(
+            peer.filter(|_| role == Some(self.local.hunter)),
+            down,
+            &mut self.game,
+        );
         self.game.supporters = self.posse.count();
         let linked = match self.game.state {
             _ if duel.is_some() => true,
@@ -587,7 +591,10 @@ impl Node {
             now,
             self.me,
             self.game.state,
-            effects.supporter_confirm,
+            (
+                effects.supporter_confirm,
+                self.game.state == 21 && self.game.armed && self.game.confirmed,
+            ),
             &mut send,
         );
         effects

@@ -43,6 +43,23 @@ fn registration() {
     assert_eq!(r.phase, Phase::Ready);
 }
 #[test]
+fn registration_keeps_failed_storage_out_of_play() {
+    use pdn_link::journal::Error as StorageError;
+    let mut r = pin([1, 2, 3, 4]);
+    r.fetched(11, *b"4321", 200, &profile());
+    assert_eq!(r.phase, Phase::Fetch);
+    r.fetched(12, *b"1234", 200, &profile());
+    assert!(r.player.is_some());
+    r.storage_failure(6000, StorageError::Owner);
+    assert!(r.player.is_none());
+    assert_eq!(r.phase, Phase::Owner);
+    r.tick(11001, false, false, 0);
+    assert_eq!(r.phase, Phase::Pin);
+    r.storage_failure(12000, StorageError::Corrupt);
+    r.tick(20000, true, true, 0);
+    assert_eq!(r.phase, Phase::Storage);
+}
+#[test]
 fn stale_and_invalid_players() {
     let mut r = pin([1, 2, 3, 4]);
     r.tick(10011, false, false, 0);
@@ -75,6 +92,11 @@ fn demo_and_update_mode() {
     assert_eq!(r.phase, Phase::Pin);
     r.tick(5014, false, false, 5000);
     assert_eq!(r.phase, Phase::Firmware);
+    for phase in [Phase::Firmware, Phase::RelayUnavailable] {
+        r.phase = phase;
+        r.tick(5020, true, false, 0);
+        assert_eq!(r.phase, Phase::Pin);
+    }
 }
 #[test]
 fn http_bounds() {

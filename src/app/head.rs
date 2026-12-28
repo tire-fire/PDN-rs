@@ -10,12 +10,16 @@ pub struct Head {
     active: bool,
     last: Option<u32>,
     pub(crate) seq: u8,
-    pending: Option<Packet<388>>,
+    pending: Option<PendingCommand>,
+    terminal: bool,
+}
+struct PendingCommand {
+    packet: Packet<388>,
+    last: u32,
     wait: u64,
     critical: u64,
     start: u32,
     round: u8,
-    terminal: bool,
 }
 impl Head {
     pub fn active(&self) -> bool {
@@ -31,14 +35,16 @@ impl Head {
     ) {
         self.seq = self.seq.wrapping_add(1).max(1);
         b[2] = self.seq;
-        let frame = Frame::raw(BROADCAST, b);
-        self.wait = mask(r.count) & !(1 << r.rank(r.me).unwrap());
-        self.critical = critical;
-        self.start = now;
-        self.round = 0;
-        self.last = Some(now);
-        self.pending = Some(Packet::raw(BROADCAST, b));
-        send(&frame);
+        let packet = Packet::raw(BROADCAST, b);
+        self.pending = Some(PendingCommand {
+            packet,
+            wait: r.other_members(),
+            critical,
+            start: now,
+            round: 0,
+            last: now,
+        });
+        send(&packet.expand());
     }
     pub fn receive(
         &mut self,
@@ -52,28 +58,21 @@ impl Head {
             return None;
         }
         let rank = r.rank(from)?;
-        match b {
-            [12, cmd, seq]
-                if self
-                    .pending
-                    .is_some_and(|f| f.data()[1] == *cmd && self.seq == *seq) =>
-            {
-                self.wait &= !(1 << rank);
+        if let [12, cmd, seq] = b {
+            let pending = self.pending.as_mut()?;
+            if pending.packet.data()[1] == *cmd && self.seq == *seq {
+                pending.wait &= !(1 << rank);
             }
-            [11, 0, 0, body @ ..] if g.state == 22 && body.len() == 18 && body[..6] == from => {
-                r.record_name(rank, &body[6..]);
-                g.confirm(rank);
-            }
-            [11, 3, s, body @ ..] => {
-                return r.apply_report(rank, body, g, true).then_some([12, 3, *s]);
-            }
-            [11, 5, s] => {
-                g.abort(now);
-                return Some([12, 5, *s]);
-            }
-            _ => {}
+            return None;
         }
-        None
+        r.member_command(now, rank, b, g, true)
+    }
+    fn reset(&mut self, r: &mut Ring) {
+        *self = Self {
+            seq: self.seq,
+            ..Self::default()
+        };
+        r.reset();
     }
     #[allow(clippy::too_many_arguments)]
     pub fn tick(
@@ -88,19 +87,14 @@ impl Head {
     ) {
         // A just-reclosed ring may start its next proposal before an idle tick
         // clears the aborted tournament's terminal flag and pending commands.
-        if self.active && g.state == 8 {
-            *self = Self {
-                seq: self.seq,
-                ..Self::default()
-            };
-            r.reset();
+        if g.state == 8 {
+            if self.active || closed {
+                self.reset(r);
+            }
+            self.active = closed;
         }
         if !self.active {
-            if !closed || g.state != 8 {
-                return;
-            }
-            r.reset();
-            self.active = true;
+            return;
         }
         if g.state == 8 || g.state == 22 && closed {
             let mut ids = [[0; 6]; 64];
@@ -129,39 +123,35 @@ impl Head {
         }
         g.ring(now, closed, true);
         if matches!(g.state, 6 | 8) {
-            r.reset();
-            *self = Self {
-                seq: self.seq,
-                ..Self::default()
-            };
+            self.reset(r);
             return;
         }
-        if let Some(f) = self.pending {
+        if let Some(p) = &mut self.pending {
             // Back off once, then keep retrying until the deadline. An uncapped
             // exponential schedule leaves the final 800 ms unused.
-            let delay = if self.round == 0 { 100 } else { 200 };
-            if self.wait == 0 {
+            let delay = if p.round == 0 { 100 } else { 200 };
+            if p.wait == 0 {
                 self.pending = None;
-            } else if now.wrapping_sub(self.start) > 1500 {
-                if self.wait & self.critical != 0 {
+            } else if now.wrapping_sub(p.start) > 1500 {
+                if p.wait & p.critical != 0 {
                     g.abort(now);
                 }
                 self.pending = None;
-            } else if now.wrapping_sub(self.last.unwrap()) > delay {
+            } else if now.wrapping_sub(p.last) > delay {
                 // Alternate the last two recipients. Repeating a full broadcast
                 // can saturate a crowded ring with ACKs from the same peers.
-                let mut retry = f;
-                if self.wait.count_ones() <= 2 {
-                    let rank = if self.round % 2 == 1 {
-                        self.wait.trailing_zeros()
+                let mut retry = p.packet;
+                if p.wait.count_ones() <= 2 {
+                    let rank = if p.round % 2 == 1 {
+                        p.wait.trailing_zeros()
                     } else {
-                        63 - self.wait.leading_zeros()
+                        63 - p.wait.leading_zeros()
                     };
                     retry.to = r.members[rank as usize];
                 }
                 send(&retry.expand());
-                self.round += 1;
-                self.last = Some(now);
+                p.round += 1;
+                p.last = now;
             }
         }
         if g.state == 27 {
@@ -193,7 +183,6 @@ impl Head {
             for i in 0..r.count {
                 r.order[i] = i as u8;
             }
-            // The head chooses a permutation. Peers receive the actual order on wire.
             if ready {
                 let mut seed = now;
                 for x in r.me {

@@ -4,7 +4,6 @@ use esp_radio::{
 };
 use pdn_link::radio::{Mac, CHANNEL, PEER_LIMIT};
 
-/// Called at boot and at each idle retry after leaving the station network.
 /// A successful setter does not guarantee the station has finished scanning.
 pub fn pin(wifi: &mut WifiController<'_>, air: &EspNow) -> bool {
     if wifi.set_power_saving(PowerSaveMode::None).is_err() {

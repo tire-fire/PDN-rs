@@ -45,6 +45,9 @@ impl Ring {
     pub fn self_rank(&self) -> Option<u8> {
         self.rank(self.me)
     }
+    pub(super) fn other_members(&self) -> u64 {
+        mask(self.count) & !(1 << self.self_rank().unwrap())
+    }
     pub fn name(&self, rank: u8) -> [u8; 12] {
         let i = rank as usize;
         if i >= self.count {
@@ -156,7 +159,32 @@ impl Ring {
         }
         Some(eliminated)
     }
-    pub(super) fn apply_report(
+    pub(super) fn member_command(
+        &mut self,
+        now: u32,
+        sender: u8,
+        bytes: &[u8],
+        game: &mut Game,
+        head: bool,
+    ) -> Option<[u8; 3]> {
+        let [11, cmd, seq, body @ ..] = bytes else {
+            return None;
+        };
+        match (*cmd, body.len()) {
+            (0, 18)
+                if game.state == 22 && *seq == 0 && body[..6] == self.members[sender as usize] =>
+            {
+                self.record_name(sender, &body[6..]);
+                game.confirm(sender);
+                return None;
+            }
+            (5, 0) => game.abort(now),
+            (3, 13) if self.apply_report(sender, body, game, head) => {}
+            _ => return None,
+        }
+        (head || *seq != 0).then_some([12, *cmd, *seq])
+    }
+    fn apply_report(
         &self,
         sender: u8,
         body: &[u8],
@@ -234,15 +262,6 @@ impl Ring {
         }
         let sender = self.rank(from)?;
         match (*cmd, payload.len()) {
-            (0, 18) if game.state == 22 && *seq == 0 && payload[..6] == from => {
-                self.record_name(sender, &payload[6..]);
-                game.confirm(sender);
-                None
-            }
-            (5, 0) => {
-                game.abort(now);
-                ack
-            }
             (2, 21) if from == head && !matches!(game.state, 22 | 26) => {
                 let a = self.rank(payload[..6].try_into().ok()?)?;
                 let b = self.rank(payload[6..12].try_into().ok()?)?;
@@ -254,12 +273,11 @@ impl Ring {
                 }
                 ack
             }
-            (3, 13) if self.apply_report(sender, payload, game, false) => ack,
             (4, 6) if from == head && matches!(game.state, 23..=26) => {
                 game.standings(now, self.rank(payload.try_into().ok()?)?);
                 ack
             }
-            _ => None,
+            _ => self.member_command(now, sender, bytes, game, false),
         }
     }
     pub fn tick(
@@ -328,18 +346,12 @@ pub(crate) struct Report {
 }
 impl Report {
     pub fn start(now: u32, ring: &Ring, head: Mac, b: [u8; 16]) -> Self {
-        let mut wait = 0u64;
-        for i in 0..ring.count {
-            if ring.members[i] != ring.me {
-                wait |= 1 << i
-            }
-        }
         Self {
             pending: crate::shared::transport::Retry::new(
                 crate::shared::transport::Frame::raw([255; 6], &b),
                 now,
             ),
-            wait,
+            wait: ring.other_members(),
             head: ring.rank(head).map_or(0, |i| 1 << i),
             repeated: false,
         }
@@ -370,14 +382,11 @@ impl Report {
         if self.repeated || self.wait & self.head == 0 {
             return true;
         }
-        let mut b: [u8; 16] = self.pending.frame.data().try_into().unwrap();
+        let mut packet = self.pending.frame;
         *seq = seq.wrapping_add(1).max(1);
-        b[2] = *seq;
+        packet.data_mut()[2] = *seq;
         self.repeated = true;
-        self.pending = crate::shared::transport::Retry::new(
-            crate::shared::transport::Frame::raw([255; 6], &b),
-            now,
-        );
+        self.pending = crate::shared::transport::Retry::buffer(packet, now);
         false
     }
 }

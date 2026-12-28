@@ -5,7 +5,6 @@ pub mod api;
 pub mod app;
 pub mod shared;
 
-// Keep the pre-split board and CLI imports stable.
 pub use api::crash;
 pub use app::{game, head, node, ring, ui};
 pub use shared::button::Button;
@@ -19,6 +18,7 @@ pub mod radio {
 pub mod server {
     pub use crate::api::*;
     pub use crate::app::profile::symbol;
+    pub use crate::app::records::UploadBatch;
     pub use crate::app::registration::{Phase, Registration};
 }
 pub mod service {

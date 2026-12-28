@@ -21,9 +21,11 @@ fn symbol_offer_refresh_and_success() {
     for (seq, cmd, symbol, ready) in [
         (1, 0, 4, false),
         (2, 0, 1, true),
-        (3, 2, 0, false),
+        (3, 0, 4, false),
         (4, 0, 1, true),
-        (5, 1, 1, false),
+        (5, 2, 0, false),
+        (6, 0, 1, true),
+        (7, 1, 1, false),
     ] {
         n.receive(10, peer, &[13, seq, cmd, 0, 0, 0, symbol, 0, 0, 0]);
         let mut sent = false;
