@@ -139,7 +139,7 @@ impl View {
     }
     pub fn animated(mut self, now: u32) -> Self {
         if matches!(self.state, 20 | 30) || self.loading {
-            self.pulse = (now / 100) as u8;
+            self.pulse = (now / 50) as u8;
         }
         self
     }

@@ -121,7 +121,8 @@ impl<'d> Store<'d> {
         self.tail.then_some(Window::Tail(&mut self.flash, AUX, END))
     }
     pub fn nvs(&mut self) -> Option<Window<'_, 'd>> {
-        self.tail.then_some(Window::Tail(&mut self.flash, 0x9000, 0xe000))
+        self.tail
+            .then_some(Window::Tail(&mut self.flash, 0x9000, 0xe000))
     }
     pub fn running(&mut self) -> Option<Region<'_, 'd>> {
         Some(Region(self.running?.as_flash_region(&mut self.flash).ok()?))

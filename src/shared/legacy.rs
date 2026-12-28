@@ -111,7 +111,9 @@ impl Queue {
         }
         let (off, item) = find(nvs, self.ns, &key[..n])?.ok_or(Error::Corrupt)?;
         let size = usize::from(u16::from_le_bytes([item[24], item[25]]));
-        if item[1] != 0x21 || !(3..=MAX).contains(&size) || size.div_ceil(32) + 1 != item[2] as usize
+        if item[1] != 0x21
+            || !(3..=MAX).contains(&size)
+            || size.div_ceil(32) + 1 != item[2] as usize
         {
             return Err(Error::Corrupt);
         }

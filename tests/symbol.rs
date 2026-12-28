@@ -65,7 +65,7 @@ fn fdn_display_timing_and_secondary_submission() {
     let mut shots = vec![];
     let mut motor = vec![];
     let mut sends = vec![];
-    for t in 0..=1760 {
+    for t in 0..=4751 {
         if t % 50 == 0 {
             n.links.feed(0, t, &encode(hello));
         }
@@ -105,20 +105,30 @@ fn fdn_display_timing_and_secondary_submission() {
             motor.push(t);
         }
         if let Some(frame) = ui.render(v) {
-            if n.game.state == 28 {
+            if matches!(n.game.state, 28 | 29) {
                 shots.push((t, *frame));
             }
         }
     }
     assert_eq!(sends, [1320]);
-    assert_eq!(motor, (1320..=1420).collect::<Vec<_>>());
+    let mut expected: Vec<_> = (1320..=1420).collect();
+    for start in (1750..4750).step_by(300) {
+        expected.extend(start..start + 150);
+    }
+    assert_eq!(motor, expected);
     let at = |t| &shots.iter().rev().find(|s| s.0 <= t).unwrap().1;
     let start = shots[0].0;
-    assert_eq!(at(start), at(start + 500));
+    assert_ne!(at(start), at(start + 50));
+    assert_ne!(at(start + 450), at(start + 500));
     assert_ne!(at(start), at(start + 501));
     assert_ne!(at(start + 501), at(start + 1002));
     assert_eq!(at(start + 501), at(1100)); // refresh interrupts dark phase
     assert_ne!(at(1319), at(1320));
     assert_eq!(at(1320), at(1749));
+    assert_eq!(at(1749), at(1750));
+    assert_eq!(at(1900), &[255; 1024]);
+    assert_eq!(at(2050), at(1750));
+    assert_eq!(at(4749), &[255; 1024]);
+    assert_eq!(at(4750), at(1750));
     assert_eq!(n.game.state, 29);
 }

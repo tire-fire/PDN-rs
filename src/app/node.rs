@@ -111,12 +111,13 @@ impl Node {
             role: 0,
         }
     }
-    /// Hardware provides independent initial counters. Host replays keep deterministic zero seeds.
+    /// Select the cable protocol before processing either jack.
     pub fn use_cable_roster(&mut self) {
         self.links.use_cable_roster();
         self.head.numbered = true;
     }
 
+    /// Hardware provides independent initial counters. Host replays keep deterministic zero seeds.
     pub fn seed_sequences(&mut self, seeds: [u8; 12]) {
         self.seq.copy_from_slice(&seeds[..4]);
         self.posse.seq.copy_from_slice(&seeds[4..8]);
