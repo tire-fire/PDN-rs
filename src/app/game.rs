@@ -133,6 +133,16 @@ impl Game {
             .checked_div(self.matches_played)
             .unwrap_or(0)
     }
+    pub(crate) fn result_times(&self) -> Option<(i32, i32, u32, u32)> {
+        let local = self.local?;
+        let penalty = if local.never { 0 } else { self.penalty };
+        Some((
+            local.effective(),
+            self.remote?.effective(),
+            local.boost,
+            penalty,
+        ))
+    }
     fn finish(&mut self) {
         self.matches_played += 1;
         self.last_reaction = self.local.map_or(0, |d| d.raw as u32);

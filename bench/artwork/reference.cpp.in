@@ -1,0 +1,117 @@
+// Hardware-free adapter. The generator inserts the vendored PDN drawing code.
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string>
+#include "u8g2.h"
+#include "image.hpp"
+#include "images-raw.hpp"
+
+@types@
+@resources@
+struct PosseManager {
+    @boost@
+};
+
+struct Display {
+    u8g2_t screen{};
+    u8x8_display_info_t info{};
+    uint8_t pixels[1024]{};
+    Display() {
+        info.tile_width = 16;
+        info.tile_height = 8;
+        info.pixel_width = 128;
+        info.pixel_height = 64;
+        screen.u8x8.display_info = &info;
+        u8g2_SetupBuffer(&screen, pixels, 8, u8g2_ll_hvline_vertical_top_lsb, U8G2_R0);
+    }
+    void render() {}
+    @driver@
+};
+@stats@
+enum class CountdownStep { ONE = 1, TWO, THREE };
+@countdown@
+
+struct Inputs {
+    Display display;
+    Allegiance faction;
+    unsigned value;
+    int symbol;
+    LastMatchDisplay stats;
+    Display* getDisplay() { return &display; }
+    Allegiance getAllegiance() { return faction; }
+    Inputs* getSymbol() { return this; }
+    const char* getSymbolGlyph() {
+        const char* glyphs[] = {@symbols@};
+        return glyphs[symbol];
+    }
+    unsigned getWins() { return value; }
+    unsigned getLosses() { return value; }
+    unsigned getMatchesPlayed() { return value; }
+    unsigned getStreak() { return value; }
+    unsigned getLastReactionTime() { return value; }
+    unsigned getAverageReactionTime() { return value; }
+    struct Chain { unsigned n; unsigned size() { return n; } };
+    Chain getSupporterChainPeers() { return {value}; }
+    const LastMatchDisplay& getLastMatchDisplay() { return stats; }
+
+    void draw(int state, int page) {
+        auto *pdn = this, *player = this, *posseManager = this, *matchManager = this;
+        const int statsIndex = page;
+        const bool buttonArmed = page == 1, hasConfirmed = page == 2 || page >= 5;
+        const int lastResult = page < 3 ? 0 : (page % 2 ? 1 : -1);
+        switch (state) {
+            case 99: display.drawImage(Image(image_stats_card, 60, 64, 0, 0)); break;
+            case 0: { @boot@ break; }
+            case 6: { @sleep@ break; }
+            case 7: { @wake@ break; }
+            case 8: { @idle@ break; }
+            case 13: {
+                struct Stage { CountdownStep step; };
+                const Stage countdownQueue[] = {{static_cast<CountdownStep>(page)}};
+                const int currentStepIndex = 0;
+                @count@
+                break;
+            }
+            case 14: { @draw@ break; }
+            case 17: { @clear@ break; }
+            case 18: { @win@ break; }
+            case 19: { @lose@ break; }
+            case 21: { @support@ break; }
+            case 28: {
+                if (page == 1) { @sent@ }
+                else if (page == 0) { @glyph@ }
+                else { @dark@ }
+                break;
+            }
+            default: std::abort();
+        }
+    }
+};
+
+int main(int argc, char** argv) {
+    Inputs in{};
+    auto& d = in.display;
+    if (argc == 2 && !std::strcmp(argv[1], "glyphs")) {
+        for (auto mode : {FontMode::TEXT_INVERTED_SMALL, FontMode::TEXT_INVERTED_LARGE}) {
+            d.setGlyphMode(mode);
+            for (int c = 32; c <= 126; ++c) {
+                d.invalidateScreen();
+                int advance = u8g2_DrawGlyph(&d.screen, 2, 16, c);
+                std::putchar(advance);
+                for (int page = 0; page < 3; ++page)
+                    std::fwrite(d.pixels + 128 * page, 1, 20, stdout);
+            }
+        }
+        return 0;
+    }
+    if (argc != 10) return 2;
+    in.faction = static_cast<Allegiance>(std::atoi(argv[1]));
+    in.value = std::strtoul(argv[4], nullptr, 10);
+    in.symbol = std::atoi(argv[5]);
+    in.stats = {std::atol(argv[6]), std::atol(argv[7]), std::strtoul(argv[8], nullptr, 10),
+                std::strtoul(argv[9], nullptr, 10), std::atoi(argv[3]) >= 0};
+    in.draw(std::atoi(argv[2]), std::atoi(argv[3]));
+    std::fwrite(d.pixels, 1, sizeof d.pixels, stdout);
+}

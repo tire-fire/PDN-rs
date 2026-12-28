@@ -54,3 +54,33 @@ keeps watchdog rollback enabled until confirmation.
 In a Rust shootout, equal effective times use the same winner as two silent players
 (the higher sorted MAC). The head aborts a missing result after 20 seconds. Members time out after 25 seconds without progression.
 Ordinary duel ties keep their previous behavior.
+
+## Display artwork and framebuffer checks
+
+The board includes `src/app/ui/art.bin` directly. The pack contains SSD1306 page
+images for four allegiances, the match card, five symbols and the inverted text
+glyphs used for live statistics. The display uses the same allegiance byte as the
+local player profile. Unregistered devices use Alleycat. Artwork stays in flash
+and drawing uses the existing 1,024-byte frame buffer.
+
+For the host comparison, check out [U8g2](https://github.com/olikraus/u8g2)
+at `414efcdb7a908667ea461c9e3a3a31da14fc4ea5`, the revision in the reference
+firmware's `src/idf_component.yml`. With GCC, G++, Python 3 and Rust installed, run
+
+```sh
+python3 bench/artwork/reference.py /path/to/u8g2
+```
+
+The script compiles display operations from the vendored C++ states and driver
+against a U8g2 RAM buffer, checks the binary pack, then runs the Rust comparison.
+Pass `--update` to regenerate only the pack. Run the check again after updating.
+Normal Rust builds and tests require no U8g2 checkout.
+
+The comparison covers startup, sleep, wake, idle pages, supporter feedback,
+countdown, draw, result clearing, victory and loss cards, and the visible,
+blank and inverted symbol screens. It checks complete logical frames. It excludes
+random loading patterns, registration, shootout text screens, physical display
+orientation and transfer timing.
+
+The reference uses TenFatGuys and TenThinnerGuys by Geoff, and Open Iconic
+by Waybury under the [SIL Open Font License](bench/artwork/FONT-LICENSE).
