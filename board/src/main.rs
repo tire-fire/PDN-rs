@@ -141,6 +141,7 @@ fn main() -> ! {
             delay.delay_millis(1000);
         }
     }
+    draw(millis(), View::splash());
     let make_receiver = || {
         if mode == BootMode::Standalone {
             None

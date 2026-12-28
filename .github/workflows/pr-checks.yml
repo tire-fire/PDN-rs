@@ -27,6 +27,28 @@ jobs:
       - run: cargo +1.85.0 test --locked --release
       - run: cargo +1.85.0 build --locked --release --bin pdn-cli
 
+  artwork:
+    name: C++ and Rust framebuffer parity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: olikraus/u8g2
+          ref: 414efcdb7a908667ea461c9e3a3a31da14fc4ea5
+          path: u8g2
+          persist-credentials: false
+          sparse-checkout: |
+            csrc
+            tools/font/build/single_font_files
+      - run: rustup toolchain install 1.85.0 --profile minimal
+      - run: python3 bench/artwork/reference.py u8g2
+        env:
+          RUSTUP_TOOLCHAIN: 1.85.0
+
   simulations:
     name: 578 scenarios and 32 directional outages
     runs-on: ubuntu-24.04

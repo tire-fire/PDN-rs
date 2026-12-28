@@ -33,6 +33,14 @@ impl Controls {
     pub fn view(&mut self, n: &crate::app::node::Node, number: u16, now: u32) -> View {
         let g = &n.game;
         let mut v = View::game(g, number, [n.links.connected(0), n.links.connected(1)]);
+        // Packed PlayerProfile byte 3 is the local allegiance, independent of role.
+        v.faction = n
+            .wire_profile
+            .as_ref()
+            .map_or(0, |profile| match profile[3] {
+                id @ 1..=3 => id,
+                _ => 0,
+            });
         if g.state != 8 {
             self.page = 0;
         }
@@ -85,29 +93,7 @@ fn label(name: &[u8]) -> &[u8] {
         .unwrap_or(b"UNKNOWN")
 }
 
-// Half, sun, target, gear and aperture in the wire order used by the FDN.
-const SYMBOLS: [[u16; 16]; 5] = [
-    [
-        0x07e0, 0x1ff8, 0x3f0c, 0x7f06, 0x7f06, 0xff03, 0xff03, 0xff03, 0xff03, 0xff03, 0xff03,
-        0x7f06, 0x7f06, 0x3f0c, 0x1ff8, 0x07e0,
-    ],
-    [
-        0x0180, 0x0180, 0x2184, 0x1008, 0x07e0, 0x0ff0, 0x0ff0, 0xeff7, 0xeff7, 0x0ff0, 0x0ff0,
-        0x07e0, 0x1008, 0x2184, 0x0180, 0x0180,
-    ],
-    [
-        0x07e0, 0x1ff8, 0x381c, 0x67e6, 0x6ff6, 0xdc3b, 0xd99b, 0xdbdb, 0xdbdb, 0xd99b, 0xdc3b,
-        0x6ff6, 0x67e6, 0x381c, 0x1ff8, 0x07e0,
-    ],
-    [
-        0x03c0, 0x03c0, 0x33cc, 0x7ffe, 0x3ffc, 0x1c38, 0xfc3f, 0xf81f, 0xf81f, 0xfc3f, 0x1c38,
-        0x3ffc, 0x7ffe, 0x33cc, 0x03c0, 0x03c0,
-    ],
-    [
-        0x07e0, 0x1df8, 0x3efc, 0x7e7e, 0x7f7e, 0xdf83, 0xc60f, 0xf807, 0xe01f, 0xf063, 0xc1fb,
-        0x7efe, 0x7e7e, 0x3f7c, 0x1fb8, 0x07e0,
-    ],
-];
+mod art;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub struct View {
@@ -119,7 +105,8 @@ pub struct View {
     count: u8,
     records: u8,
     raw: Option<i32>,
-    boost: u32,
+    faction: u8,
+    times: Option<(i32, i32, u32, u32)>,
     rank: Option<u8>,
     round: Option<u8>,
     support_armed: bool,
@@ -140,6 +127,12 @@ pub struct View {
     pulse: u8,
 }
 impl View {
+    pub fn splash() -> Self {
+        Self {
+            state: 0,
+            ..Self::default()
+        }
+    }
     pub fn recovery() -> Self {
         Self {
             state: 36,
@@ -168,12 +161,8 @@ impl View {
             7 => v.pulse = g.pulses,
             8 => v.stat = g.wins,
             13 => v.count = g.countdown,
-            14..=19 => {
-                if let Some(d) = g.local.filter(|d| !d.never) {
-                    v.raw = Some(d.raw);
-                    v.boost = d.boost;
-                }
-            }
+            14 | 16 => v.raw = g.local.filter(|d| !d.never).map(|d| d.raw),
+            18 | 19 => v.times = g.result_times(),
             20 => v.records = g.records,
             21 => {
                 v.support_armed = g.armed;
@@ -251,7 +240,7 @@ fn pixel(v: View, age: u32, i: usize, right: bool) -> Rgb {
     let id = i as u32 + 9 * u32::from(right);
     let role = palette(v.hunter, i);
     match v.state {
-        6 => [0; 3],
+        0 | 6 => [0; 3],
         28 if v.loading || v.blink => [0; 3],
         28 => [24; 3],
         8 if v.hunter => {
@@ -335,7 +324,7 @@ impl View {
                 visible.digits = self.digits;
                 visible.cursor = self.cursor;
             }
-            6 => {}
+            6 | 7 => visible.faction = self.faction,
             32 => visible.welcome = self.welcome,
             33 | 34 => visible.hunter = self.hunter,
             35 => visible.progress = self.progress,
@@ -443,6 +432,9 @@ impl Ui {
         }
         self.last = Some(v);
         self.buf.fill(0);
+        if self.artwork(v) || v.state == 17 {
+            return Some(&self.buf);
+        }
         if v.state == 1 {
             self.centered(2, 1, b"PLAYER PIN");
             for (i, &digit) in v.digits.iter().enumerate() {
@@ -464,7 +456,7 @@ impl Ui {
             if v.state >= 30 {
                 self.centered(1, 1, b"QUICKDRAW");
                 self.rect(0, 10, 128, 1);
-            } else if v.state != 6 {
+            } else {
                 self.text(1, 1, 1, if v.hunter { b"HUNTER" } else { b"BOUNTY" });
                 let _ = write!(info, "{:04}", v.number);
                 self.text(
@@ -493,70 +485,20 @@ impl Ui {
                 self.centered(48, 2, label(&v.names[1]));
                 return Some(&self.buf);
             }
-            if v.state == 28 || (v.state == 8 && v.page == 7) {
-                if v.loading {
-                    self.centered(26, 2, b"LOADING");
-                } else if !v.blink {
-                    if let Some(bits) = SYMBOLS.get(v.stat as usize) {
-                        for (y, row) in bits.iter().enumerate() {
-                            for x in 0..16 {
-                                if row & (0x8000 >> x) != 0 {
-                                    self.rect(48 + 2 * x, 16 + 2 * y, 2, 2);
-                                }
-                            }
-                        }
-                    }
-                }
-                self.centered(
-                    55,
-                    1,
-                    if v.state == 8 {
-                        b"SYMBOL"
-                    } else if v.submitted {
-                        b"SUBMITTED"
-                    } else if v.symbol_ready {
-                        b"BOTTOM BUTTON"
-                    } else {
-                        b"WAIT FOR FDN"
-                    },
-                );
-                if v.submitted {
-                    for b in &mut self.buf {
-                        *b = !*b;
-                    }
-                }
+            if v.state == 28 {
+                self.centered(26, 2, b"LOADING");
+                let hint: &[u8] = if v.symbol_ready {
+                    b"BOTTOM BUTTON"
+                } else {
+                    b"WAIT FOR FDN"
+                };
+                self.centered(55, 1, hint);
                 return Some(&self.buf);
             }
             info = Line::default();
             let title: &[u8] = match v.state {
                 45 => b"LOG FULL",
-                6 => b"REST",
-                7 => b"WAKE",
-                8 => match v.page {
-                    0 => b"WINS",
-                    1 => b"STREAK",
-                    2 => b"LOSSES",
-                    3 => b"MATCHES",
-                    4 => b"LAST",
-                    5 => b"AVERAGE",
-                    _ => b"POSSE",
-                },
-                13 => match v.count {
-                    3 => b"3",
-                    2 => b"2",
-                    _ => b"1",
-                },
-                14 | 16 if v.raw.is_none() => b"DRAW",
-                15 | 16 => b"SENT",
-                17 => b"RESULT",
-                18 => b"WIN",
-                19 => b"LOSS",
                 20 => b"UPLOAD",
-                21 if v.result.is_some() && !v.confirmed => b"MISSED",
-                21 if v.result.is_some() => b"POSSE",
-                21 if v.confirmed => b"LOCKED",
-                21 if v.support_armed => b"PRESS",
-                21 => b"POSSE",
                 22 => b"JOIN?",
                 23 => b"BRACKET",
                 25 => b"OUT",
@@ -575,31 +517,10 @@ impl Ui {
                 38 => b"LOG HELD",
                 _ => b"PDN",
             };
-            let k = if v.state == 13 {
-                5
-            } else if title.len() <= 5 {
-                4
-            } else {
-                3
-            };
+            let k = if title.len() <= 5 { 4 } else { 3 };
             self.centered(31 - 7 * k / 2, k, title);
             let _ = match v.state {
-                6 => write!(info, "COOLDOWN"),
-                7 => write!(info, "WAKING UP"),
-                8 if matches!(v.page, 4 | 5) => write!(info, "{} MS", v.stat),
-                8 => write!(info, "{}", v.stat),
-                13 => write!(info, "HOLD FIRE"),
-                14 | 16 if v.raw.is_none() => write!(info, "PRESS EITHER BUTTON"),
-                15..=19 => match v.raw {
-                    Some(ms) => write!(info, "{} MS  BOOST {}", ms, v.boost),
-                    None => write!(info, "NO PRESS"),
-                },
                 20 => write!(info, "{} PENDING", v.records),
-                21 if v.result == Some(true) => write!(info, "CHALLENGER WON"),
-                21 if v.result == Some(false) => write!(info, "CHALLENGER LOST"),
-                21 if v.confirmed => write!(info, "SUPPORT SENT"),
-                21 if v.support_armed => write!(info, "BACK YOUR PLAYER"),
-                21 => write!(info, "READY"),
                 22 => write!(info, "PRESS TO CONFIRM"),
                 23 => write!(info, "SHOOTOUT"),
                 25 => write!(info, "PAIR {}", v.round.unwrap_or(0) as u16 + 1),

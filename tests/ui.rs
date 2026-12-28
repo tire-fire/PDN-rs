@@ -13,7 +13,8 @@ fn screens_are_bounded_and_cached() {
         g.wins = u32::MAX;
         let v = View::game(&g, 9001, [true, false]);
         let b = ui.render(v).unwrap();
-        assert!(b.iter().any(|&x| x != 0));
+        // C++ MatchResult clears the screen before entering Win or Lose.
+        assert_eq!(b.iter().all(|&x| x == 0), state == 17);
         assert!(ui.render(v).is_none());
     }
     let a = *ui.render(View::pin(*b"1234", 0)).unwrap();
