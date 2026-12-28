@@ -149,7 +149,7 @@ async fn exchange(wifi: &mut WifiController<'_>, req: &[u8], out: &mut [u8]) -> 
 // worker through disconnect. A completion must be consumed before dispatch.
 pub struct ClientQueue {
     request: RefCell<[u8; 4608]>,
-    queued: Cell<Option<(Job, usize)>>,
+    queued: Cell<Option<(Job, usize, u32)>>,
     active: Cell<Option<Job>>,
     reply: RefCell<[u8; 8192]>,
     result: Cell<Option<(Job, u16, usize)>>,
@@ -166,6 +166,9 @@ impl ClientQueue {
             ready: Cell::new(false),
         }
     }
+    fn enqueue(&self, job: Job, len: usize) {
+        self.queued.set(Some((job, len, super::millis())));
+    }
     pub fn busy(&self) -> bool {
         self.active.get().is_some() || self.queued.get().is_some() || self.result.get().is_some()
     }
@@ -175,7 +178,7 @@ impl ClientQueue {
         }
         if let Ok(n) = pdn_link::crash::request(BASE, record, mac, &mut *self.request.borrow_mut())
         {
-            self.queued.set(Some((Job::Crash, n)));
+            self.enqueue(Job::Crash, n);
         }
     }
     pub fn fetch(&self, reg: &mut server::Registration) {
@@ -183,7 +186,7 @@ impl ClientQueue {
             return;
         }
         match server::request(BASE, Some(reg.pin), &[], &mut *self.request.borrow_mut()) {
-            Ok(n) => self.queued.set(Some((Job::Fetch(reg.pin), n))),
+            Ok(n) => self.enqueue(Job::Fetch(reg.pin), n),
             Err(_) => {
                 let _ = reg.respond(super::millis(), 0, &[]);
             }
@@ -216,7 +219,7 @@ impl ClientQueue {
         let mut body = [0; 4096];
         let n = server::encode_legacy(&items[..count], &mut body).ok()?;
         let n = server::put(BASE, &body[..n], &mut *self.request.borrow_mut()).ok()?;
-        self.queued.set(Some((Job::Upload(count), n)));
+        self.enqueue(Job::Upload(count), n);
         Some(())
     }
     pub async fn run(
@@ -226,7 +229,7 @@ impl ClientQueue {
     ) {
         let mut last = None;
         loop {
-            let (job, len) = core::future::poll_fn(|_| {
+            let (job, len, start) = core::future::poll_fn(|_| {
                 if self.result.get().is_none() {
                     if let Some(q) = self.queued.take() {
                         return Poll::Ready(q);
@@ -246,28 +249,30 @@ impl ClientQueue {
             req[..len].copy_from_slice(&self.request.borrow()[..len]);
             let mut out = [0; 8192];
             let mut attempt = 0;
+            let elapsed = || super::millis().wrapping_sub(start);
             loop {
-                let timeout = match job {
-                    Job::Upload(_) => 8000,
-                    Job::Crash => 650,
-                    Job::Fetch(_) => 2300,
-                };
-                let n = bounded(
+                let response = bounded(
                     exchange(wifi, &req[..len], &mut out),
                     super::millis,
-                    timeout,
+                    job.exchange_timeout(elapsed()),
                 )
-                .await
-                .flatten();
+                .await;
                 if wifi.is_connected() {
                     let _ = bounded(wifi.disconnect_async(), super::millis, 300).await;
                 }
                 let _ = wifi.set_config(&wifi::Config::Station(Default::default()));
-                let (status, body) = n
+                let (status, body) = response
+                    .flatten()
                     .and_then(|n| server::response_in_place(&mut out[..n]).ok())
                     .unwrap_or((0, &[]));
-                if let Some(ms) = job.retry_delay(attempt, status) {
-                    if self.queued.get().is_none() {
+                // One reconnect for a dropped PUT, reusing the original match IDs.
+                // An HTTP response, malformed body or expired timer goes to the game.
+                let delay = match (job, attempt, response) {
+                    (Job::Upload(_), 0, Some(None | Some(0))) => Some(200),
+                    _ => job.retry_delay(attempt, status),
+                };
+                if let Some(ms) = delay {
+                    if self.queued.get().is_none() && job.exchange_timeout(elapsed()) > ms {
                         attempt += 1;
                         pause(super::millis, ms).await;
                         continue;

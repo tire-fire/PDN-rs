@@ -25,7 +25,7 @@ pub struct Check {
 }
 impl Check {
     pub fn new(length: u32, key: [u8; 32]) -> Option<Self> {
-        if length < 8192 || length % 4096 != 0 || key == [0; 32] || key == [255; 32] {
+        if length < 8192 || !length.is_multiple_of(4096) || key == [0; 32] || key == [255; 32] {
             return None;
         }
         Some(Self {

@@ -1,0 +1,61 @@
+case,implementation,script,outcome,attempts,time_ms
+pin_valid,cpp,200:10,accepted,1,10
+pin_valid,rust,200:10,accepted,1,10
+pin_empty,cpp,204:10,retained,1,3020
+pin_empty,rust,204:10,retained,1,3020
+pin_invalid,cpp,400:10,retained,1,3020
+pin_invalid,rust,400:10,retained,1,3020
+pin_unknown,cpp,404:10,retained,1,3020
+pin_unknown,rust,404:10,retained,1,3020
+pin_truncated,cpp,299:10,retained,1,3020
+pin_truncated,rust,299:10,retained,1,3020
+pin_503_persistent,cpp,503:10,retained,1,3020
+pin_503_persistent,rust,503:10,retained,3,3640
+pin_503_recovers,cpp,503:10 200:10,retained,1,3020
+pin_503_recovers,rust,503:10 200:10,accepted,2,220
+pin_429_recovers,cpp,429:10 200:10,retained,1,3020
+pin_429_recovers,rust,429:10 200:10,accepted,2,220
+pin_disconnect,cpp,0:10 200:10,accepted,2,2020
+pin_disconnect,rust,0:10 200:10,accepted,2,220
+pin_two_disconnects,cpp,0:10 0:10 200:10,retained,2,5030
+pin_two_disconnects,rust,0:10 0:10 200:10,accepted,3,630
+pin_slow_3s,cpp,200:3000,accepted,1,3000
+pin_slow_3s,rust,200:3000,accepted,1,3000
+pin_late_10500ms,cpp,200:10500,accepted,1,10500
+pin_late_10500ms,rust,200:10500,retained,3,12610
+pin_server_hangs,cpp,200:60000,retained,1,13020
+pin_server_hangs,rust,200:60000,retained,3,12610
+upload_200,cpp,200:10,accepted,1,10
+upload_200,rust,200:10,accepted,1,10
+upload_204,cpp,204:10,accepted,1,10
+upload_204,rust,204:10,accepted,1,10
+upload_forbidden,cpp,403:10,retained,4,70
+upload_forbidden,rust,403:10,retained,4,1600
+upload_conflict,cpp,409:10,retained,4,70
+upload_conflict,rust,409:10,retained,4,1600
+upload_503_persistent,cpp,503:10,retained,4,70
+upload_503_persistent,rust,503:10,retained,4,1600
+upload_503_recovers,cpp,503:10 200:10,accepted,2,30
+upload_503_recovers,rust,503:10 200:10,accepted,2,540
+upload_429_recovers,cpp,429:10 200:10,accepted,2,30
+upload_429_recovers,rust,429:10 200:10,accepted,2,540
+upload_four_503,cpp,503:10 503:10 503:10 503:10 200:10,retained,4,70
+upload_four_503,rust,503:10 503:10 503:10 503:10 200:10,retained,4,1600
+upload_three_503,cpp,503:10 503:10 503:10 200:10,accepted,4,70
+upload_three_503,rust,503:10 503:10 503:10 200:10,accepted,4,1600
+upload_disconnect,cpp,0:10 200:10,accepted,2,2020
+upload_disconnect,rust,0:10 200:10,accepted,2,220
+upload_4_disconnects,cpp,0:10 0:10 0:10 0:10 200:10,accepted,5,4070
+upload_4_disconnects,rust,0:10 0:10 0:10 0:10 200:10,accepted,5,1490
+upload_9s,cpp,200:9000,accepted,1,9000
+upload_9s,rust,200:9000,accepted,1,9000
+upload_after_timeout,cpp,200:12000,retained,1,10010
+upload_after_timeout,rust,200:12000,retained,4,37930
+upload_server_hangs,cpp,200:60000,retained,1,10010
+upload_server_hangs,rust,200:60000,retained,4,37930
+upload_503_then_hang,cpp,503:10 200:60000,retained,2,10020
+upload_503_then_hang,rust,503:10 200:60000,retained,4,28840
+upload_blackout_then_fast,cpp,200:60000 200:10,retained,1,10010
+upload_blackout_then_fast,rust,200:60000 200:10,accepted,2,9630
+pin_blackout_then_fast,cpp,200:60000 200:10,retained,1,13020
+pin_blackout_then_fast,rust,200:60000 200:10,accepted,2,4210

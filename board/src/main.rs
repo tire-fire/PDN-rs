@@ -26,7 +26,18 @@ use esp_hal::{
 use esp_println::println;
 
 use pdn_link::{node::Node, radio::Profile, Button};
-esp_bootloader_esp_idf::esp_app_desc!();
+// Use the IDF date format understood by comms-rewrite.
+esp_bootloader_esp_idf::esp_app_desc!(
+    env!("CARGO_PKG_VERSION"),
+    env!("CARGO_PKG_NAME"),
+    env!("PDN_BUILD_TIME"),
+    env!("PDN_BUILD_DATE"),
+    esp_bootloader_esp_idf::ESP_IDF_COMPATIBLE_VERSION,
+    esp_bootloader_esp_idf::MMU_PAGE_SIZE,
+    0,
+    u16::MAX,
+    esp_bootloader_esp_idf::SECURE_VERSION
+);
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     let _ = info;
@@ -330,7 +341,7 @@ fn main() -> ! {
                             println!("authorized image staged");
                         }
                         None => {
-                            firmware = storage::receiver();
+                            r.refuse(now);
                             println!("update rejected");
                         }
                     }

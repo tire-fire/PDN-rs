@@ -1,0 +1,76 @@
+name: PR Checks
+on: pull_request
+permissions:
+  contents: read
+concurrency:
+  group: pdn-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    name: Rust regressions, CLI and style
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.85.0 --profile minimal --component clippy,rustfmt
+      - name: Format and lint both crates and the simulator adapters
+        env:
+          RUSTUP_TOOLCHAIN: 1.85.0
+        run: |
+          cargo fmt --all --check
+          cargo fmt --manifest-path board/Cargo.toml --all --check
+          git ls-files -z 'bench/*.rs' | xargs -0 -r rustfmt --edition 2021 --check
+          cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo +1.85.0 test --locked --release
+      - run: cargo +1.85.0 build --locked --release --bin pdn-cli
+
+  simulations:
+    name: 578 scenarios and 32 directional outages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup toolchain install 1.85.0 --profile minimal
+      - name: Run both implementations and mixed layouts
+        env:
+          RUSTUP_TOOLCHAIN: 1.85.0
+        run: bash bench/run.sh
+      - name: Install Clang 18
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-format-18 clang-tidy-18
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+      - name: Check changed C++ lines with the PDN style rules
+        run: bash scripts/check-cpp.sh HEAD^1
+
+  firmware:
+    name: ESP32-S3 release (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: default
+            flags: ''
+          - variant: all features
+            flags: --all-features
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: bash scripts/install-xtensa.sh
+      - name: Lint and link firmware
+        working-directory: board
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          rustc -Vv
+          cargo clippy --locked --release ${{ matrix.flags }} -- -D warnings
+          cargo build --locked --release ${{ matrix.flags }}
+          xtensa-esp32s3-elf-size target/xtensa-esp32s3-none-elf/release/pdn-io

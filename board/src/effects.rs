@@ -1,7 +1,7 @@
 // The timer and RMT group own the channels' borrows for the entire main loop.
 use esp_hal::{gpio::Level, rmt::PulseCode};
 pub(crate) fn encode(colors: &[[u8; 3]], buf: &mut [PulseCode]) {
-    for (&[red, green, blue], bits) in colors.iter().zip(buf.chunks_exact_mut(24)) {
+    for (&[red, green, blue], bits) in colors.iter().zip(buf.as_chunks_mut::<24>().0) {
         let color = [green, red, blue];
         for (i, out) in bits.iter_mut().enumerate() {
             let high = if color[i / 8] & (128 >> (i % 8)) != 0 {

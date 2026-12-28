@@ -1,0 +1,14 @@
+suite,case,layout
+power,power-append-commit-io-0-once,cpp
+power,power-append-published-0-replay,cpp
+power,power-append-commit-io-1-once,cpp
+power,power-append-published-1-replay,cpp
+power,power-append-commit-io-16-once,cpp
+power,power-append-published-16-replay,cpp
+power,power-append-commit-io-254-once,cpp
+server,pin_503_recovers,cpp
+server,pin_429_recovers,cpp
+server,pin_two_disconnects,cpp
+server,pin_late_10500ms,cpp
+server,upload_blackout_then_fast,cpp
+server,pin_blackout_then_fast,cpp
