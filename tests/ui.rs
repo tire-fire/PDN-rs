@@ -93,7 +93,7 @@ fn welcome_renders_registered_name() {
     r.player = Some(decode_player(&data).unwrap());
     let orig = screen(View::registration(&r));
     r.player.as_mut().unwrap().name[..4].copy_from_slice(b"SEAN");
-    assert_eq!(orig, screen(View::registration(&r)));
+    assert_ne!(orig, screen(View::registration(&r)));
     r.player.as_mut().unwrap().name[..4].copy_from_slice(b"John");
     assert_ne!(orig, screen(View::registration(&r)));
 }
@@ -333,4 +333,61 @@ fn a_locked_supporter_disarms_without_redrawing() {
     assert!(ui.render(v).is_some());
     g.support_event(SupportEvent::Draw);
     assert!(ui.render(View::game(&g, 1, [true, false])).is_none());
+}
+
+#[test]
+fn splash_then_registration_wakes_with_fresh_session_stats() {
+    use pdn_link::server::{Phase, Registration};
+    let start = u32::MAX - 100;
+    assert!(View::holding_splash(start, start.wrapping_add(2999)));
+    assert!(!View::holding_splash(start, start.wrapping_add(3000)));
+    let mut r = Registration::default();
+    r.tick(0, true, false, 0);
+    for t in 1..=4 {
+        r.tick(t, false, true, 0);
+    }
+    let mut data = vec![10, 16];
+    data.extend([1; 16]);
+    data.extend(b"\x22\x04Sean\x32\x10");
+    data.extend([2; 16]);
+    data.extend(b"\x3a\x06Hunter");
+    r.respond(100, 200, &data).unwrap();
+    assert_eq!(r.phase, Phase::Welcome);
+    r.tick(5101, false, false, 0);
+    assert_eq!(r.phase, Phase::Ready);
+    let mut g = Game::registered(true, 5101);
+    assert_eq!(g.state, 7);
+    for i in 1..=21 {
+        g.step(5101 + i * 101, false, 0, None);
+    }
+    assert_eq!(g.state, 8);
+    assert_eq!((g.matches_played, g.wins, g.losses, g.streak), (0, 0, 0, 0));
+    assert_eq!((g.average_reaction(), g.last_reaction), (0, 0));
+}
+
+#[test]
+fn upload_breathes_and_symbol_success_stops_on_refresh() {
+    use pdn_link::game::SymbolEvent;
+    let mut ui = Ui::default();
+    let mut c = Controls::default();
+    let mut n = device();
+    n.game.state = 20;
+    let a = c.view(&n, 1, 0);
+    let b = c.view(&n, 1, 470);
+    assert_ne!(screen(a), screen(b));
+    assert_eq!(ui.cues(0, a).display[12], [0; 3]);
+    assert_eq!(ui.cues(470, b).display[12], [255, 0, 0]);
+    assert_eq!(ui.cues(1280, a).display[12], [0; 3]);
+    n.game.state = 8;
+    n.game.hub(0, None, true);
+    n.game.symbol(0, SymbolEvent::Success);
+    for (t, motor) in [(0, 255), (149, 255), (150, 0), (300, 255), (3000, 0)] {
+        let fx = ui.cues(t, c.view(&n, 1, t));
+        assert_eq!(fx.motor, motor);
+        assert_eq!(fx.display[12], [0; 3]);
+    }
+    n.game.symbol(3100, SymbolEvent::Refresh);
+    assert_eq!(n.game.state, 28);
+    n.game.step(3200, false, 0, None);
+    assert_eq!(n.game.state, 8);
 }

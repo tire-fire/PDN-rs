@@ -4,11 +4,13 @@ mod airlink;
 mod effects;
 mod fault;
 mod net;
+mod recovery;
 mod storage;
 mod verify;
 use pdn_link::{
     journal::{Error, Journal, Stats},
     server::{Phase, Registration},
+    service::Job,
     ui::{Controls, Ui, View},
     update::{Seed, FRAME},
 };
@@ -141,7 +143,8 @@ fn main() -> ! {
             delay.delay_millis(1000);
         }
     }
-    draw(millis(), View::splash());
+    let splash = millis();
+    draw(splash, View::splash());
     let make_receiver = || {
         if mode == BootMode::Standalone {
             None
@@ -154,12 +157,18 @@ fn main() -> ! {
     let mut worker = core::pin::pin!(http.run(&mut wifi, &air));
     let tx = airlink::Tx::new();
     let mut tx_run = core::pin::pin!(tx.run(&air, &mut sender));
-    if online {
-        let raw = esp_hal::system::reset_reason().map_or(0, |r| r as u8);
-        if let Some(report) = fault_record.report(raw, env!("CARGO_PKG_VERSION")) {
+    let raw = esp_hal::system::reset_reason().map_or(0, |r| r as u8);
+    let report = fault_record.report(raw, env!("CARGO_PKG_VERSION"));
+    let mut recovery = store
+        .as_mut()
+        .and_then(|s| recovery::Recovery::start(s, report).ok());
+    if recovery.is_none() && online {
+        if let Some(report) = report {
             http.crash(&report, mac.as_bytes().try_into().unwrap());
         }
     }
+    use esp_hal::usb::usb_serial_jtag::UsbSerialJtag;
+    let mut usb = UsbSerialJtag::new(p.USB_DEVICE, p.GPIO20, p.GPIO19, Default::default()).ok();
     let mut reg = Registration::default();
     let mut firmware = make_receiver();
     let mut held = None;
@@ -176,6 +185,9 @@ fn main() -> ! {
         mac.as_bytes().try_into().unwrap(),
         Profile { number, hunter },
     );
+    if !cfg!(feature = "legacy-roster") {
+        node.use_cable_roster();
+    }
     let mut seeds = [0; 12];
     rng.read(&mut seeds);
     node.seed_sequences(seeds);
@@ -202,6 +214,22 @@ fn main() -> ! {
         }
         tx.complete(now, &mut node);
         let result = http.consume(&mut reg);
+        if let (Some(r), Some(s)) = (&mut recovery, &mut store) {
+            if let Some((job, ok)) = result {
+                r.complete(s, now, job, ok);
+            }
+            let mut buf = [0; 64];
+            if let Some(n) = usb.as_mut().and_then(|u| u.read_buffered(&mut buf).ok()) {
+                r.serial(s, &buf[..n]);
+            }
+            if online && ((!playing && reg.phase == Phase::Pin) || node.game.state == 6) {
+                r.pump(s, now, &http, mac.as_bytes().try_into().unwrap());
+            }
+        }
+        if View::holding_splash(splash, now) {
+            delay.delay_millis(2);
+            continue;
+        }
         if !playing && (!online || reg.phase == Phase::Ready) {
             let owner = reg.player.map_or_else(
                 || {
@@ -233,24 +261,25 @@ fn main() -> ! {
                     },
                 );
                 rng.read(&mut seeds);
+                if !cfg!(feature = "legacy-roster") {
+                    node.use_cable_roster();
+                }
                 node.seed_sequences(seeds);
+                node.game = pdn_link::game::Game::registered(player.hunter, now);
                 node.ring.set_name(&player.name);
                 node.symbol = pdn_link::server::symbol(player.id);
                 node.wire_id = player.legacy_id();
                 node.wire_profile = Some(player.wire_profile());
             }
-            if let Some(j) = &log {
-                node.game.wins = j.stats.wins;
-                node.game.losses = j.stats.losses;
-                node.game.streak = j.stats.streak;
-            } else {
+            // Scores and reaction times are one session, independent of queued records.
+            if log.is_none() {
                 println!("volatile bench session");
             }
 
             playing = true;
             uploading = online && log.as_ref().is_some_and(|j| j.count() > 0);
         }
-        if let Some((count, accepted)) = result {
+        if let Some((Job::Upload(count), accepted)) = result {
             if let (Some(j), Some(mut f)) = (&mut log, store.as_mut().and_then(|s| s.log())) {
                 let ok = accepted && j.ack(&mut f, count).is_ok();
                 uploading = ok && j.count() > 0;
@@ -287,8 +316,8 @@ fn main() -> ! {
                 Err(_) => node.links.reset_parser(i),
             }
         }
-        if let Some(h) = node.links.hello(now) {
-            for port in &mut rx {
+        if let Some(frames) = node.links.jack_frames(now) {
+            for (port, h) in rx.iter_mut().zip(frames) {
                 let mut rest = &h[..];
                 while !rest.is_empty() {
                     match port.write(rest) {
@@ -407,7 +436,7 @@ fn main() -> ! {
                 if progress.0 > 0 {
                     View::firmware(progress.0, progress.1)
                 } else {
-                    View::registration(&reg)
+                    View::registration(&reg).animated(now)
                 },
             );
             delay.delay_millis(2);

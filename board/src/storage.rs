@@ -6,6 +6,7 @@ use esp_bootloader_esp_idf::{
         *,
     },
 };
+use pdn_link::shared::layout::{self, AUX, END, START};
 use pdn_link::{
     journal::{self, Error, Flash},
     update::{BuildTime, Receiver, SLOT},
@@ -27,6 +28,7 @@ impl Flash for Region<'_, '_> {
 }
 pub struct Store<'d> {
     flash: FlashStorage<'d>,
+    tail: bool,
     log: Option<PartitionEntry>,
     running: Option<PartitionEntry>,
     inactive: Option<PartitionEntry>,
@@ -37,6 +39,18 @@ impl<'d> Store<'d> {
         let mut flash = FlashStorage::new(p, Default::default()).ok()?;
         let mut buf = [0; PARTITION_TABLE_MAX_LEN];
         let table = read_partition_table(&mut flash, &mut buf).ok()?;
+        let tail = layout::supported(flash.capacity(), table.len(), |i, entry| {
+            table.get_partition(i).is_ok_and(|p| {
+                (
+                    p.label_as_str(),
+                    p.raw_type(),
+                    p.raw_subtype(),
+                    p.offset(),
+                    p.len(),
+                    p.flags(),
+                ) == entry
+            })
+        });
         let log = table.iter().find(|e| {
             e.label_as_str() == "pdnlog"
                 && e.raw_type() == 1
@@ -88,14 +102,27 @@ impl<'d> Store<'d> {
         }
         Some(Self {
             flash,
+            tail,
             log,
             running,
             inactive,
             metadata,
         })
     }
-    pub fn log(&mut self) -> Option<Region<'_, 'd>> {
-        Some(Region(self.log?.as_flash_region(&mut self.flash).ok()?))
+    pub fn log(&mut self) -> Option<Window<'_, 'd>> {
+        if self.tail {
+            Some(Window::Tail(&mut self.flash, START, AUX))
+        } else {
+            let region = self.log?.as_flash_region(&mut self.flash).ok()?;
+            Some(Window::Partition(Region(region)))
+        }
+    }
+    pub fn aux(&mut self) -> Option<Window<'_, 'd>> {
+        self.tail.then_some(Window::Tail(&mut self.flash, AUX, END))
+    }
+    pub fn nvs(&mut self) -> Option<Window<'_, 'd>> {
+        self.tail
+            .then_some(Window::Tail(&mut self.flash, 0x9000, 0xe000))
     }
     pub fn running(&mut self) -> Option<Region<'_, 'd>> {
         Some(Region(self.running?.as_flash_region(&mut self.flash).ok()?))
@@ -179,4 +206,68 @@ pub fn receiver() -> Option<Receiver> {
         )?,
     )
     .ok()
+}
+
+// App-only upgrades cannot add a partition entry. Keep access to the two
+// reserved tail ranges behind the same checked interface as a partition.
+pub enum Window<'a, 'd> {
+    Partition(Region<'a, 'd>),
+    Tail(&'a mut FlashStorage<'d>, u32, u32),
+}
+fn address(start: u32, end: u32, off: u32, len: usize) -> Result<u32, Error> {
+    let pos = start.checked_add(off).ok_or(Error::Range)?;
+    if !pos.is_multiple_of(4) || !len.is_multiple_of(4) || pos > end || len > (end - pos) as usize {
+        return Err(Error::Range);
+    }
+    Ok(pos)
+}
+impl Flash for Window<'_, '_> {
+    fn read(&mut self, off: u32, b: &mut [u8]) -> Result<(), Error> {
+        match self {
+            Self::Partition(r) => r.read(off, b),
+            Self::Tail(f, start, end) => {
+                let mut pos = address(*start, *end, off, b.len())?;
+                let mut words = [0; 64];
+                for chunk in b.chunks_mut(256) {
+                    f.read(pos, &mut words[..chunk.len() / 4])
+                        .map_err(|_| Error::Io)?;
+                    for (dst, w) in chunk.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+                        *dst = w.to_le_bytes();
+                    }
+                    pos += chunk.len() as u32;
+                }
+                Ok(())
+            }
+        }
+    }
+    fn program(&mut self, off: u32, b: &[u8]) -> Result<(), Error> {
+        match self {
+            Self::Partition(r) => r.program(off, b),
+            Self::Tail(f, start, end) if *start >= START => {
+                let mut pos = address(*start, *end, off, b.len())?;
+                let mut words = [0; 64];
+                for chunk in b.chunks(256) {
+                    for (src, w) in chunk.as_chunks::<4>().0.iter().zip(&mut words) {
+                        *w = u32::from_le_bytes(*src);
+                    }
+                    // SAFETY: verified layout and bounds exclude both app slots and NVS.
+                    unsafe { f.write(pos, &words[..chunk.len() / 4]) }.map_err(|_| Error::Io)?;
+                    pos += chunk.len() as u32;
+                }
+                Ok(())
+            }
+            _ => Err(Error::Range),
+        }
+    }
+    fn erase(&mut self, off: u32, len: u32) -> Result<(), Error> {
+        match self {
+            Self::Partition(r) => r.erase(off, len),
+            Self::Tail(f, start, end) if *start >= START => {
+                let pos = address(*start, *end, off, len as usize)?;
+                // SAFETY: same checked, unmapped tail as program().
+                unsafe { f.erase(pos, pos + len) }.map_err(|_| Error::Io)
+            }
+            _ => Err(Error::Range),
+        }
+    }
 }

@@ -120,7 +120,7 @@ fn main() {
     for t in (0..=65000).step_by(10) {
         CLOCK.with(|x| x.set(t));
         drive(task.as_mut());
-        if let Some((count, accepted)) = http.consume(&mut reg) {
+        if let Some((Job::Upload(count), accepted)) = http.consume(&mut reg) {
             let ok = accepted && j.ack(&mut f, count).is_ok();
             g.upload_response(t, ok);
         }

@@ -43,7 +43,7 @@ pub struct Game {
     pub last: Option<Record>,
     pub countdown: u8,
     pub supporters: u8,
-    entered: u32,
+    pub(super) entered: u32,
     draw_at: u32,
     disconnected: Option<u32>,
     penalty: u32,
@@ -96,6 +96,11 @@ impl Game {
             support_result: None,
             support_since: None,
         }
+    }
+    pub fn registered(hunter: bool, now: u32) -> Self {
+        let mut game = Self::new(hunter);
+        game.enter(7, now);
+        game
     }
     fn enter(&mut self, state: u8, now: u32) {
         self.entered = now;

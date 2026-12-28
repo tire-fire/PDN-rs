@@ -1,6 +1,8 @@
 //! Both PDN jacks, driven by one owner. 0 is OUTPUT, 1 is INPUT.
 //! The radio layer validates and decodes context profiles before calling context().
 use super::serial::{encode, Hello, Parser};
+#[path = "cable.rs"]
+mod cable;
 #[path = "roster.rs"]
 mod roster;
 type Mac = [u8; 6];
@@ -36,6 +38,7 @@ struct Context {
     at: u32,
 }
 pub struct Discovery {
+    path: Option<cable::Path>,
     roster: roster::Roster,
     me: Mac,
     links: [Link; 2],
@@ -50,6 +53,7 @@ pub struct Discovery {
 impl Discovery {
     pub fn new(mac: Mac) -> Self {
         Self {
+            path: None,
             roster: roster::Roster::new(),
             me: mac,
             links: Default::default(),
@@ -123,6 +127,9 @@ impl Discovery {
         }
     }
     fn lose(&mut self, j: usize) {
+        if let Some(p) = &mut self.path {
+            p.detach(j);
+        }
         if j == 0 && self.links[j].kind == PDN {
             self.roster.departure(self.head, self.links[j].mac);
         }
@@ -153,6 +160,11 @@ impl Discovery {
             l.mac = mac;
             l.kind = h[6];
         }
+        if l.phase == Phase::Connected && l.kind == PDN {
+            if let Some(p) = &mut self.path {
+                p.receive(self.me, j, h);
+            }
+        }
         if j == 0 {
             return;
         }
@@ -160,6 +172,9 @@ impl Discovery {
         let mut claim: Mac = h[7..13].try_into().unwrap();
         if claim == NONE {
             claim = mac;
+        }
+        if self.path.is_some() && self.latched.is_some() && claim != self.me {
+            self.upstream_ring = false;
         }
         if claim == self.me {
             if self.latched.is_some() {

@@ -205,3 +205,27 @@ fn silent_winner_and_head_rejoin_after_lost_reports() {
     member.receive(27006, H, H, &proposal, &mut peer);
     assert_eq!((game.state, peer.state), (22, 22));
 }
+
+#[test]
+fn echo_current_cpp_proposal_and_ignore_stale_confirmations() {
+    let mut r = Ring::new(M);
+    let mut g = Game::new(true);
+    let mut offer = vec![11, 6, 254, 2];
+    offer.extend(M);
+    offer.extend(H);
+    r.receive(1, H, H, &offer, &mut g);
+    assert_eq!(r.tick(2, true, true, &mut g).unwrap()[2], 254);
+    offer[2] = 1;
+    r.receive(3, H, H, &offer, &mut g);
+    let mut confirm = vec![11, 0, 254];
+    confirm.extend(H);
+    confirm.resize(21, 0);
+    r.receive(4, H, H, &confirm, &mut g);
+    assert!(!g.confirm(1));
+    offer[2] = 254;
+    r.receive(5, H, H, &offer, &mut g);
+    assert_eq!(r.tick(6, true, true, &mut g).unwrap()[2], 1);
+    confirm[2] = 1;
+    r.receive(7, H, H, &confirm, &mut g);
+    assert!(g.confirm(1));
+}

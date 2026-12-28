@@ -18,8 +18,10 @@ pub enum Error {
     Range,
     Owner,
 }
-fn checksum(b: &[u8]) -> u32 {
-    let mut crc = !0u32;
+pub(crate) fn checksum(b: &[u8]) -> u32 {
+    crc32(!0, b)
+}
+pub(super) fn crc32(mut crc: u32, b: &[u8]) -> u32 {
     for &v in b {
         crc ^= v as u32;
         for _ in 0..8 {

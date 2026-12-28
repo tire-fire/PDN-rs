@@ -41,11 +41,11 @@ def adapter():
     methods = [
         "Display* invalidateScreen(", "Display* drawText(const char* text,",
         "Display* drawImage(Image image,", "Display* drawImage(Image image)",
-        "Display* renderGlyph(", "Display* setGlyphMode(", "Display* whiteScreen(",
+        "Display* drawButton(", "Display* renderGlyph(", "Display* setGlyphMode(", "Display* whiteScreen(",
     ]
-    # Only the text and symbol modes used by the artwork need linked fonts.
-    modes = section(driver, "case FontMode::NUMBER_GLYPH:", "case FontMode::TEXT_INVERTED_SMALL:")
-    driver = driver.replace(modes, "")
+    def shootout(name):
+        return section(state("shootout-" + name), "d->invalidateScreen()", "d->render();")
+
     parts = dict(
         types="\n".join(section((CORE / path).read_text(), key, "};") + "};"
                          for path, key in [("game/player.hpp", "enum class Allegiance"),
@@ -70,6 +70,9 @@ def adapter():
         win=commands(state("win"))[0],
         lose=commands(state("lose"))[0],
         support=section(state("supporter-ready"), "if (lastResult != 0) {", "displayIsDirty = false;"),
+        proposal=shootout("proposal"), bracket=shootout("bracket-reveal"),
+        eliminated=shootout("eliminated"), aborted=shootout("aborted"),
+        standings=shootout("final-standings"), watching=shootout("spectator"),
         glyph=glyph, dark=dark, sent=sent,
     )
     template = (HERE / "reference.cpp.in").read_text()
@@ -79,10 +82,10 @@ def adapter():
 def compile_reference(u8, work):
     csrc = u8 / "csrc"
     fonts = u8 / "tools/font/build/single_font_files"
-    files = "u8g2_setup u8g2_buffer u8g2_hvline u8g2_ll_hvline u8g2_bitmap u8g2_font u8x8_8x8 u8g2_box u8g2_intersection"
+    files = "u8g2_button u8g2_setup u8g2_buffer u8g2_hvline u8g2_ll_hvline u8g2_bitmap u8g2_font u8x8_8x8 u8g2_box u8g2_intersection"
     sources = [csrc / (f + ".c") for f in files.split()]
     sources += [fonts / f"u8g2_font_{f}.c" for f in
-                ("tenfatguys_tr", "tenthinnerguys_t_all", "open_iconic_all_4x_t")]
+                ("twelvedings_t_all", "unifont_t_76", "tenfatguys_tr", "tenthinnerguys_t_all", "open_iconic_all_4x_t")]
     (work / "reference.cpp").write_text(adapter())
     sp.run(["gcc", "-O2", "-ffunction-sections", "-I", csrc, "-include", "u8g2.h",
             "-c", *sources], cwd=work, check=True)
@@ -109,7 +112,21 @@ def pack(exe):
             icons += screen[128*y+48:128*y+80]
     glyphs = sp.check_output([exe, "glyphs"])
     assert len(glyphs) == 2 * 95 * 61
-    return backgrounds + frame(0, 99) + icons + glyphs
+    extra = b"".join(frame(0, s, p) for s, p in
+                     [(1, -1), (22, 0), (23, 0), (24, 0), (25, 0), (26, 0),
+                      (26, 1), (27, 0), (31, 0), (32, 0), (33, 0), (33, 1), (34, 0)])
+    for state, count in [(97, 10), (98, 8)]:
+        for i in range(count):
+            screen = frame(0, state, i)
+            assert not any(screen[256:])
+            for y in range(2):
+                assert not any(screen[y*128+24:(y+1)*128])
+                extra += screen[128*y:128*y+24]
+    metrics = sp.check_output([exe, "metrics"])
+    curve = (CORE / "utils/easing-curves.hpp").read_text()
+    levels = bytes(map(int, re.findall(r"\d+", section(curve, "EASE_IN_OUT_CURVE[256]", "};").split("{")[1])))
+    assert len(metrics) == 190 and len(levels) == 256
+    return backgrounds + frame(0, 99) + icons + glyphs + extra + metrics + levels
 
 
 if __name__ == "__main__":

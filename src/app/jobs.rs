@@ -4,6 +4,7 @@ pub(crate) const RETRY_MS: u32 = 500;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Job {
     Crash,
+    Legacy,
     Fetch([u8; 4]),
     Upload(usize),
 }
@@ -16,7 +17,7 @@ impl Job {
     pub fn exchange_timeout(self, elapsed_ms: u32) -> u32 {
         const BUDGET: u32 = REQUEST_MS - Job::DISCONNECT_MS - 100;
         match self {
-            Self::Upload(_) => (BUDGET - RETRY_MS).saturating_sub(elapsed_ms),
+            Self::Upload(_) | Self::Legacy => (BUDGET - RETRY_MS).saturating_sub(elapsed_ms),
             Self::Fetch(_) => BUDGET.saturating_sub(elapsed_ms).min(4_000),
             Self::Crash => 650,
         }
@@ -24,7 +25,7 @@ impl Job {
 
     pub fn retry_delay(self, attempt: u8, status: u16) -> Option<u32> {
         // The game owns HTTP retries for match uploads.
-        if matches!(self, Self::Upload(_))
+        if matches!(self, Self::Upload(_) | Self::Legacy)
             || attempt >= 2
             || !(matches!(status, 0 | 408 | 429 | 500..=599))
         {

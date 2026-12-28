@@ -8,9 +8,104 @@ const CARD: usize = 4 * FRAMES_PER_FACTION * FRAME;
 const SYMBOL: usize = CARD + FRAME;
 const FONT: usize = SYMBOL + 5 * 128;
 const GLYPH: usize = 61;
-static ART: &[u8; FONT + 2 * 95 * GLYPH] = include_bytes!("art.bin");
+const EXTRA: usize = FONT + 2 * 95 * GLYPH;
+const TILES: usize = EXTRA + 13 * FRAME;
+const METRICS: usize = TILES + 18 * 48;
+const CURVE: usize = METRICS + 190;
+static ART: &[u8; CURVE + 256] = include_bytes!("art.bin");
+
+pub(super) fn transmit(age: u32) -> [u8; 3] {
+    // C++ uses an eight-bit progress counter, incremented by two every 10 ms.
+    let step = (age / 10) as u8;
+    [ART[CURVE + usize::from(step.wrapping_mul(2))], 0, 0]
+}
 
 impl Ui {
+    fn tile(&mut self, index: usize, x: usize, baseline: usize) {
+        let start = TILES + index * 48;
+        for (i, &bits) in ART[start..start + 48].iter().enumerate() {
+            for j in 0..8 {
+                let y = baseline - 14 + i / 24 * 8 + j;
+                let x = x + i % 24;
+                if y < 64 && x < 128 && bits & (1 << j) != 0 {
+                    self.buf[y / 8 * 128 + x] |= 1 << (y % 8);
+                }
+            }
+        }
+    }
+
+    fn name(&mut self, y: usize, name: &[u8]) {
+        let name = super::label(name);
+        // U8g2 balances the first bearing and uses the final ink width.
+        let mut width = 0;
+        for (i, &c) in name.iter().enumerate() {
+            if !(32..=126).contains(&c) {
+                continue;
+            }
+            let k = usize::from(c - 32);
+            if i == 0 {
+                width += usize::from(ART[METRICS + k * 2]);
+            }
+            width += usize::from(if i + 1 == name.len() {
+                ART[METRICS + k * 2 + 1]
+            } else {
+                ART[FONT + k * GLYPH]
+            });
+        }
+        self.overlay(128usize.saturating_sub(width) / 2, y, false, name);
+    }
+
+    fn extra(&mut self, v: View) -> bool {
+        let page = match v.state {
+            1 => 0,
+            22..=25 => usize::from(v.state - 21),
+            26 => 5 + usize::from(v.victory),
+            27 => 7,
+            31 => 8,
+            32 => 9,
+            33 => 10 + usize::from(v.hunter),
+            34 => 12,
+            20 | 28 | 30 => {
+                // A separate stream keeps screen refreshes independent of the game RNG.
+                let mut seed = u32::from(v.pulse);
+                for i in 0..36 {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    if seed >> 31 != 0 {
+                        self.tile(
+                            10 + ((seed >> 28) & 7) as usize,
+                            i % 9 * 14,
+                            14 + i / 9 * 14,
+                        );
+                    }
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        let start = EXTRA + page * FRAME;
+        self.buf.copy_from_slice(&ART[start..start + FRAME]);
+        match v.state {
+            1 => {
+                for (i, &digit) in v.digits[..=v.cursor as usize].iter().enumerate() {
+                    let n = if digit.is_ascii_digit() {
+                        digit - b'0'
+                    } else {
+                        digit % 10
+                    };
+                    self.tile(n as usize, 20 + i * 24, 40);
+                }
+            }
+            24 => {
+                self.name(25, &v.names[0]);
+                self.name(55, &v.names[1]);
+            }
+            26 => self.name(55, &v.names[0]),
+            32 => self.overlay(0, 44, true, &v.welcome),
+            _ => {}
+        }
+        true
+    }
+
     fn icon(&mut self, id: u32, x: usize) {
         if id >= 5 {
             return;
@@ -122,8 +217,8 @@ impl Ui {
             14..=16 => 6,
             18 => 7,
             19 => 8,
-            28 if !v.loading => {
-                if v.submitted {
+            28 | 29 if !v.loading => {
+                if v.submitted || v.state == 29 {
                     self.buf.fill(255);
                 }
                 if !v.blink {
@@ -131,7 +226,7 @@ impl Ui {
                 }
                 return true;
             }
-            _ => return false,
+            _ => return self.extra(v),
         };
         let start = (usize::from(v.faction) * FRAMES_PER_FACTION + index) * FRAME;
         self.buf.copy_from_slice(&ART[start..start + FRAME]);

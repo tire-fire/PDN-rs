@@ -1,6 +1,7 @@
 //! PDN gameplay, user interaction and application-specific protocol adapters.
 pub mod game;
 pub mod head;
+pub mod history;
 pub mod jobs;
 pub mod messages;
 pub mod node;

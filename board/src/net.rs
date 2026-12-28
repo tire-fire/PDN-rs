@@ -180,14 +180,26 @@ impl ClientQueue {
     pub fn busy(&self) -> bool {
         self.active.get().is_some() || self.queued.get().is_some() || self.result.get().is_some()
     }
-    pub fn crash(&self, record: &pdn_link::crash::Record, mac: [u8; 6]) {
+    pub fn crash(&self, record: &pdn_link::crash::Record, mac: [u8; 6]) -> bool {
         if self.busy() {
-            return;
+            return false;
         }
         if let Ok(n) = pdn_link::crash::request(BASE, record, mac, &mut *self.request.borrow_mut())
         {
             self.enqueue(Job::Crash, n);
+            return true;
         }
+        false
+    }
+    pub fn legacy(&self, body: &[u8]) -> bool {
+        if self.busy() {
+            return false;
+        }
+        if let Ok(n) = server::put(BASE, body, &mut *self.request.borrow_mut()) {
+            self.enqueue(Job::Legacy, n);
+            return true;
+        }
+        false
     }
     pub fn fetch(&self, reg: &mut server::Registration) {
         if self.queued.get().is_some() || matches!(self.active.get(), Some(Job::Fetch(_))) {
@@ -200,12 +212,11 @@ impl ClientQueue {
             }
         }
     }
-    pub fn consume(&self, reg: &mut server::Registration) -> Option<(usize, bool)> {
+    pub fn consume(&self, reg: &mut server::Registration) -> Option<(Job, bool)> {
         let (job, status, n) = self.result.take()?;
         match job {
             Job::Fetch(pin) => reg.fetched(super::millis(), pin, status, &self.reply.borrow()[..n]),
-            Job::Upload(k) => return Some((k, (200..300).contains(&status))),
-            Job::Crash => {}
+            _ => return Some((job, (200..300).contains(&status))),
         }
         None
     }

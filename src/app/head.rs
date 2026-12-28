@@ -7,6 +7,7 @@ use crate::{
 const BROADCAST: Mac = [255; 6];
 #[derive(Default)]
 pub struct Head {
+    pub(crate) numbered: bool,
     active: bool,
     last: Option<u32>,
     pub(crate) seq: u8,
@@ -69,6 +70,7 @@ impl Head {
     }
     fn reset(&mut self, r: &mut Ring) {
         *self = Self {
+            numbered: self.numbered,
             seq: self.seq,
             ..Self::default()
         };
@@ -117,6 +119,11 @@ impl Head {
             }
             ids[..n].sort_unstable();
             if matches!(g.state, 8 | 22) && ids[..n] != r.members[..r.count] {
+                if self.numbered {
+                    self.seq = self.seq.wrapping_add(1).max(1);
+                    r.proposal = self.seq;
+                    g.tournament.confirmed = 0;
+                }
                 r.replace_roster(now, &ids[..n], g);
                 self.last = None;
             }
@@ -202,6 +209,16 @@ impl Head {
                 g.bracket(now, &r.order[..r.count]);
                 self.issue(now, r, u64::MAX, bytes, send);
             } else if r.count > 1 {
+                if self.numbered {
+                    bytes[2] = r.proposal;
+                    // Current C++ requires cable order with the coordinator last.
+                    for (dst, mac) in bytes[4..]
+                        .chunks_exact_mut(6)
+                        .zip(members.iter().chain([&r.me]))
+                    {
+                        dst.copy_from_slice(mac);
+                    }
+                }
                 send(&Frame::raw(BROADCAST, bytes));
                 // Members only record names during proposal. Open it before
                 // broadcasting the head's own confirmation on this tick.
