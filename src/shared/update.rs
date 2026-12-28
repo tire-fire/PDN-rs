@@ -236,8 +236,8 @@ impl Receiver {
         self.written[word] |= bit;
         Ok(self.ready())
     }
-    /// Supply a trusted verifier. It must hash every span in order and approve
-    /// the complete signed image on the final span. Never selects a boot slot.
+    /// The callback must check the full transfer pin and the signature over the
+    /// payload preceding the signature sector. Staging does not select a boot slot.
     pub fn verify_and_stage(
         &mut self,
         inactive: &mut impl Flash,
@@ -312,6 +312,27 @@ pub fn running_image(f: &mut impl Flash) -> Result<([u8; 32], u32)> {
     Ok((img.id, img.length))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootMode {
+    Standalone,
+    Normal,
+    Trial,
+    Recovery,
+}
+impl BootMode {
+    pub fn from_metadata(has_ota: bool, pending: Option<bool>) -> Self {
+        match (has_ota, pending) {
+            (false, _) => Self::Standalone,
+            (true, Some(false)) => Self::Normal,
+            (true, Some(true)) => Self::Trial,
+            (true, None) => Self::Recovery,
+        }
+    }
+}
+/// The ESP-IDF sequence-to-slot mapping depends on the actual OTA slot count.
+pub fn supported_slots(count: usize, active: u8, offset: u32, len: u32) -> bool {
+    count == 2 && len == SLOT && matches!((active, offset), (0x10, 0x10000) | (0x11, 0x3f0000))
+}
 pub fn trial_ready(start: u32, now: u32) -> bool {
     now.wrapping_sub(start) > 10_000
 }

@@ -66,9 +66,26 @@ impl<'d> Store<'d> {
             });
         let metadata = table
             .find_partition(PartitionType::Data(DataPartitionSubType::Ota))
-            .ok()
-            .flatten()
-            .filter(|m| m.offset() == 0xe000 && m.len() == 8192);
+            .ok()?;
+        if let Some(m) = metadata {
+            let active = running?;
+            let slots = table
+                .iter()
+                .filter(|e| e.raw_type() == 0 && (0x10..=0x1f).contains(&e.raw_subtype()))
+                .count();
+            if m.offset() != 0xe000
+                || m.len() != 8192
+                || inactive.is_none()
+                || !pdn_link::update::supported_slots(
+                    slots,
+                    active.raw_subtype(),
+                    active.offset(),
+                    active.len(),
+                )
+            {
+                return None;
+            }
+        }
         Some(Self {
             flash,
             log,
@@ -86,11 +103,19 @@ impl<'d> Store<'d> {
     fn ota(&mut self) -> Option<Ota<'_, 'd>> {
         Ota::new(self.metadata?.as_auto_flash_region(&mut self.flash), 2).ok()
     }
-    pub fn pending(&mut self) -> Option<bool> {
+    pub fn boot_mode(&mut self) -> pdn_link::update::BootMode {
+        pdn_link::update::BootMode::from_metadata(self.metadata.is_some(), self.pending())
+    }
+    fn pending(&mut self) -> Option<bool> {
         let running = self.running?.partition_type();
         let mut ota = self.ota()?;
-        if running != PartitionType::App(ota.current_app_partition().ok()?) {
+        let selected = ota.current_app_partition().ok()?;
+        // Erased otadata reports Factory even on the initial OTA0 boot.
+        if selected == AppPartitionSubType::Factory && running == PartitionType::App(Ota0) {
             return Some(false);
+        }
+        if running != PartitionType::App(selected) {
+            return None;
         }
         match ota.current_ota_state().ok()? {
             OtaImageState::PendingVerify => Some(true),

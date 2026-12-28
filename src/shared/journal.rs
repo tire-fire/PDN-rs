@@ -38,6 +38,9 @@ fn write(f: &mut impl Flash, off: u32, e: &Entry) -> Result<(), Error> {
 fn read(f: &mut impl Flash, off: u32) -> Result<Option<Entry>, Error> {
     let mut b = [0; 80];
     f.read(off, &mut b)?;
+    decode(&b)
+}
+fn decode(b: &[u8; 80]) -> Result<Option<Entry>, Error> {
     if &b[76..] != b"PDN!" {
         return Ok(None);
     }
@@ -164,7 +167,7 @@ impl Journal {
                 continue;
             }
             s.next = (idx + 1) * ROW;
-            if let Some(e) = read(f, off)? {
+            if let Some(e) = decode(&b)? {
                 if s.len == LIMIT {
                     return Err(Error::Corrupt);
                 }

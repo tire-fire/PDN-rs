@@ -10,6 +10,8 @@ struct Fault {
     cut: Option<(u32, u32)>,
     silent: bool,
     omit_ack: bool,
+    late: bool,
+    legacy: bool,
 }
 fn pair(f: Fault) -> [Node; 2] {
     let mut nodes = [
@@ -32,6 +34,7 @@ fn pair(f: Fault) -> [Node; 2] {
     let mut lost = false;
     let mut queue = Vec::<(usize, Frame)>::new();
     let mut draw = [None; 2];
+    let mut grace = None;
     for t in (0..12_000u32).step_by(5) {
         let now = (u32::MAX - 200).wrapping_add(t);
         for i in 0..2 {
@@ -54,7 +57,11 @@ fn pair(f: Fault) -> [Node; 2] {
             if matches!(node.game.state, 14 | 16) && draw[i].is_none() {
                 draw[i] = Some(t);
             }
-            let press = (!f.silent && draw[i].is_some_and(|d| t - d == [150, 450][i])) as u8;
+            let press = if i == 1 && f.late {
+                u8::from(node.game.state == 16 && t - *grace.get_or_insert(t) == 755)
+            } else {
+                (!f.silent && draw[i].is_some_and(|d| t - d == [150, 450][i])) as u8
+            };
             node.tick(
                 now,
                 press,
@@ -64,7 +71,7 @@ fn pair(f: Fault) -> [Node; 2] {
                         return true;
                     };
                     let cmd = match m {
-                        Message::Match(_, _, c, _) => c,
+                        Message::Match(_, _, _, c) => c.code(),
                         _ => 15,
                     };
                     if f.blackout || f.omit_ack && cmd == 7 {
@@ -72,9 +79,18 @@ fn pair(f: Fault) -> [Node; 2] {
                     }
                     if !dropped && f.drop_first == cmd {
                         dropped = true;
-                        return false;
+                        return f.late;
                     }
-                    queue.push((i, *frame));
+                    if f.legacy && matches!(cmd, 6 | 7) {
+                        let mut b = frame.data().to_vec();
+                        b[48..52].fill(0);
+                        queue.push((i, Frame::try_raw(frame.to, &b).unwrap()));
+                    } else {
+                        queue.push((i, *frame));
+                    }
+                    if f.late && i == 1 && !f.legacy {
+                        assert_ne!(cmd, 9);
+                    }
                     if f.lost_report == cmd && !lost {
                         lost = true;
                         return false;
@@ -164,9 +180,16 @@ fn draw_receipt_keeps_the_match_id_and_role() {
         number: 1234,
     };
     let key = id([42; 16]);
-    let receipt = Frame::command(A, profile, key, 11, None, 7);
+    let receipt = Frame::command(
+        A,
+        profile.digits(),
+        profile.hunter,
+        key,
+        MatchCommand::Receipt,
+        7,
+    );
     assert!(matches!(Message::parse(receipt.data()),
-        Some((7, Message::Match(k, false, 11, _))) if k == key));
+        Some((7, Message::Match(k,false,p,MatchCommand::Receipt))) if k==key && p==profile.digits()));
 }
 
 #[test]
@@ -175,7 +198,18 @@ fn rejects_invalid_frames() {
         hunter: true,
         number: 1234,
     };
-    let f = Frame::command(B, p, id([1; 16]), 9, None, 1);
+    let f = Frame::command(
+        B,
+        p.digits(),
+        p.hunter,
+        id([1; 16]),
+        MatchCommand::Result(pdn_link::game::Draw {
+            raw: 0,
+            boost: 0,
+            never: false,
+        }),
+        1,
+    );
     for i in 0..57 {
         assert!(Message::parse(&f.data()[..i]).is_none())
     }
@@ -183,5 +217,21 @@ fn rejects_invalid_frames() {
         let mut b = f.data().to_vec();
         b[i] = v;
         assert!(Message::parse(&b).is_none());
+    }
+}
+
+#[test]
+fn late_press_retries_only_the_final_result_with_receipts() {
+    for legacy in [false, true] {
+        let [a, b] = pair(Fault {
+            late: true,
+            legacy,
+            drop_first: if legacy { 0 } else { 10 },
+            ..Default::default()
+        });
+        let remote = a.game.last.unwrap().remote.unwrap();
+        assert!(remote.never);
+        assert_eq!(remote, b.game.last.unwrap().local.unwrap());
+        assert_eq!((a.game.wins, b.game.losses), (1, 1));
     }
 }

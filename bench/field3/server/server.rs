@@ -93,7 +93,6 @@ fn main() {
     let mut f = Mem::blank();
     let mut j = f.reboot();
     let mut g = Game::new(true);
-    let mut retry = None;
     if get {
         for _ in 0..3 {
             reg.tick(0, false, true, 0);
@@ -124,18 +123,11 @@ fn main() {
         if let Some((count, accepted)) = http.consume(&mut reg) {
             let ok = accepted && j.ack(&mut f, count).is_ok();
             g.upload_response(t, ok);
-            if !ok {
-                retry = Some(t);
-            }
         }
         if get {
             reg.tick(t, false, false, 0);
-        } else {
-            g.step(t, false, 0, None);
-            if retry.is_some_and(|start| t.wrapping_sub(start) > 500) && g.wifi_ready() {
-                http.upload(&j, &mut f).unwrap();
-                retry = None;
-            }
+        } else if g.step(t, false, 0, None).upload {
+            http.upload(&j, &mut f).unwrap();
         }
         let good = if get {
             reg.phase == server::Phase::Welcome && reg.player.is_some()

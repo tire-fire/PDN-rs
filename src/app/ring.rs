@@ -1,6 +1,10 @@
 // Member side of GameSession::onShootoutCommandPacket. Keep the original
 // bracket order for snapshots, and sorted MAC ranks for draw-slot selection.
-use crate::{app::game::Game, app::messages::Id, shared::transport::Mac};
+use crate::{
+    app::game::{mask, Game},
+    app::messages::Id,
+    shared::transport::Mac,
+};
 pub struct Ring {
     pub(crate) me: Mac,
     head: Mac,
@@ -126,6 +130,47 @@ impl Ring {
             .ok()
             .map(|n| n as u8)
     }
+    pub(super) fn select_pair(&mut self, pair: [u8; 2]) -> [Mac; 2] {
+        let [a, b] = pair.map(|rank| self.members[rank as usize]);
+        self.opponent = match self.me {
+            m if m == a => Some(b),
+            m if m == b => Some(a),
+            _ => None,
+        };
+        [a, b]
+    }
+    pub(super) fn snapshot(&self, eliminated: u64) -> u64 {
+        let mut bits = 0;
+        for (i, &rank) in self.order[..self.count].iter().enumerate() {
+            bits |= ((eliminated >> rank) & 1) << i;
+        }
+        bits
+    }
+    fn eliminated(&self, bits: u64) -> Option<u64> {
+        if bits & !mask(self.count) != 0 {
+            return None;
+        }
+        let mut eliminated = 0;
+        for (i, &rank) in self.order[..self.count].iter().enumerate() {
+            eliminated |= ((bits >> i) & 1) << rank;
+        }
+        Some(eliminated)
+    }
+    pub(super) fn apply_report(
+        &self,
+        sender: u8,
+        body: &[u8],
+        game: &mut Game,
+        head: bool,
+    ) -> bool {
+        if body.len() != 13 || body[..6] != self.members[sender as usize] {
+            return false;
+        }
+        let Some(loser) = self.rank(body[6..12].try_into().unwrap()) else {
+            return false;
+        };
+        game.tournament.accept_report(body[12], sender, loser, head)
+    }
     pub fn receive(
         &mut self,
         now: u32,
@@ -202,44 +247,14 @@ impl Ring {
                 let a = self.rank(payload[..6].try_into().ok()?)?;
                 let b = self.rank(payload[6..12].try_into().ok()?)?;
                 let bits = u64::from_le_bytes(payload[13..].try_into().ok()?);
-                if self.count < 64 && bits >> self.count != 0 {
-                    return None;
-                }
-                let mut snapshot = 0;
-                for (i, &rank) in self.order[..self.count].iter().enumerate() {
-                    if bits & (1 << i) != 0 {
-                        snapshot |= 1 << rank;
-                    }
-                }
-                if game.pairing(now, payload[12], [a, b], snapshot) {
-                    let ma = self.members[a as usize];
-                    let mb = self.members[b as usize];
-                    self.opponent = if ma == self.me {
-                        Some(mb)
-                    } else if mb == self.me {
-                        Some(ma)
-                    } else {
-                        None
-                    };
+                if game.pairing(now, payload[12], [a, b], self.eliminated(bits)?) {
+                    self.select_pair([a, b]);
                 } else if game.tournament.index.is_none_or(|prev| prev < payload[12]) {
                     return None;
                 }
                 ack
             }
-            (3, 13) if game.tournament.index.is_some() => {
-                let winner = self.rank(payload[..6].try_into().ok()?)?;
-                let loser = self.rank(payload[6..12].try_into().ok()?)?;
-                if self.members[winner as usize] != from || winner == loser {
-                    return None;
-                }
-                if let Some([a, b]) = game.tournament.pair {
-                    if !((winner == a && loser == b) || (winner == b && loser == a)) {
-                        return None;
-                    }
-                }
-                game.tournament.result(payload[12], winner, loser, false);
-                ack
-            }
+            (3, 13) if self.apply_report(sender, payload, game, false) => ack,
             (4, 6) if from == head && matches!(game.state, 23..=26) => {
                 game.standings(now, self.rank(payload.try_into().ok()?)?);
                 ack
@@ -364,5 +379,26 @@ impl Report {
             now,
         );
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shuffled_snapshots_roundtrip() {
+        let mut r = Ring::new([1; 6]);
+        for n in [3, 5, 64] {
+            r.count = n;
+            for i in 0..n {
+                r.order[i] = ((i * 7 + 1) % n) as u8;
+            }
+            for bits in [0, 1, mask(n), mask(n) & 0xaaaa_5555_aaaa_5555] {
+                assert_eq!(r.eliminated(r.snapshot(bits)), Some(bits));
+            }
+            if n < 64 {
+                assert_eq!(r.eliminated(1 << n), None);
+            }
+        }
     }
 }

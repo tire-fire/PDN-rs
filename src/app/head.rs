@@ -1,6 +1,6 @@
 // A single outstanding coordinator command fits a serial single-elimination bracket.
 use crate::{
-    app::game::Game,
+    app::game::{mask, Game},
     app::ring::Ring,
     shared::transport::{Frame, Mac, Packet},
 };
@@ -21,9 +21,6 @@ impl Head {
     pub fn active(&self) -> bool {
         self.active
     }
-    fn all(&self, r: &Ring) -> u64 {
-        ((1u128 << r.count) - 1) as u64
-    }
     fn issue(
         &mut self,
         now: u32,
@@ -35,7 +32,7 @@ impl Head {
         self.seq = self.seq.wrapping_add(1).max(1);
         b[2] = self.seq;
         let frame = Frame::raw(BROADCAST, b);
-        self.wait = self.all(r) & !(1 << r.rank(r.me).unwrap());
+        self.wait = mask(r.count) & !(1 << r.rank(r.me).unwrap());
         self.critical = critical;
         self.start = now;
         self.round = 0;
@@ -67,26 +64,8 @@ impl Head {
                 r.record_name(rank, &body[6..]);
                 g.confirm(rank);
             }
-            [11, 3, s, body @ ..] if body.len() == 13 && body[..6] == from => {
-                let loser = r.rank(body[6..12].try_into().ok()?)?;
-                let index = body[12];
-                let current = g.tournament.index?;
-                if rank == loser {
-                    return None;
-                }
-                if current == index {
-                    if let Some([a, b]) = g.tournament.pair {
-                        if [a, b] != [rank, loser] && [b, a] != [rank, loser] {
-                            return None;
-                        }
-                        g.tournament.result(index, rank, loser, true);
-                    }
-                }
-                if index < current && !matches!(g.state, 26 | 27) {
-                    // Mark only the earlier loser. The current pair remains active.
-                    g.tournament.result(index, rank, loser, true);
-                }
-                return Some([12, 3, *s]);
+            [11, 3, s, body @ ..] => {
+                return r.apply_report(rank, body, g, true).then_some([12, 3, *s]);
             }
             [11, 5, s] => {
                 g.abort(now);
@@ -196,7 +175,7 @@ impl Head {
             let confirmation = r
                 .confirmation(now, pressed, g)
                 .map(|f| Frame::raw(BROADCAST, &f));
-            let ready = closed && r.count >= 2 && g.tournament.confirmed == self.all(r);
+            let ready = closed && r.count >= 2 && g.tournament.confirmed == mask(r.count);
             let announce = !ready && self.last.is_none_or(|t| now.wrapping_sub(t) > 1000);
             if !announce {
                 if let Some(f) = &confirmation {
@@ -250,23 +229,11 @@ impl Head {
             let mut f = [0; 24];
             f[0] = 11;
             f[1] = 2;
-            let ma = r.members[a as usize];
-            let mb = r.members[b as usize];
+            let [ma, mb] = r.select_pair([a, b]);
             f[3..9].copy_from_slice(&ma);
             f[9..15].copy_from_slice(&mb);
             f[15] = g.tournament.index.unwrap();
-            r.opponent = if ma == r.me {
-                Some(mb)
-            } else if mb == r.me {
-                Some(ma)
-            } else {
-                None
-            };
-            for (i, &rank) in r.order[..r.count].iter().enumerate() {
-                if g.tournament.eliminated & (1 << rank) != 0 {
-                    f[16 + i / 8] |= 1 << (i % 8);
-                }
-            }
+            f[16..].copy_from_slice(&r.snapshot(g.tournament.eliminated).to_le_bytes());
             self.issue(now, r, (1 << a) | (1 << b), &mut f, send);
         } else if let Some(w) = g.tournament.winner {
             if !self.terminal {

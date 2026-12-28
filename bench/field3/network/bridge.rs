@@ -1,4 +1,8 @@
-// Device, Ram and the upload mock are extracted from the frozen CLI adapter.
+#[path = "../../../src/bin/device/mod.rs"]
+mod device;
+use device::{Device, Ram};
+use pdn_link::{journal::SIZE, radio::Profile};
+
 struct Endpoint {
     d: Device,
     serial: u128,
@@ -38,7 +42,7 @@ unsafe extern "C" fn deliver(
     if n > 0 {
         data.extend_from_slice(std::slice::from_raw_parts(b, n))
     }
-    e.d.node.receive(
+    e.d.receive(
         t,
         std::slice::from_raw_parts(src, 6).try_into().unwrap(),
         &data,
@@ -55,36 +59,15 @@ unsafe extern "C" fn tick(e: &mut Endpoint, t: u32, pressed: bool, online: bool)
     if let Some(bytes) = d.node.links.hello(t) {
         hello(i, bytes.as_ptr())
     }
-    let ev = d.node.tick(
+    d.tick(
         t,
-        pressed as u8,
-        || {
-            e.serial += 1;
-            e.serial.to_le_bytes()
-        },
+        pressed,
+        &mut e.serial,
+        online,
         |f| emit(i, f.to.as_ptr(), f.data().as_ptr(), f.data().len()),
-    );
-    if let Some(m) = d.node.completed() {
-        let g = &d.node.game;
-        d.j.append(
-            &mut d.flash,
-            &m.pack(Stats {
-                wins: g.wins,
-                losses: g.losses,
-                streak: g.streak,
-            }),
-        )
-        .unwrap();
-        d.node.game.records = d.j.count() as u8;
-    }
-    if d.node.game.state == 20
-        && (ev.upload
-            || d.retry.is_some_and(|start| t.wrapping_sub(start) > 500) && d.node.game.wifi_ready())
-    {
-        let done = d.upload(i, online).unwrap();
-        d.node.game.upload_response(t, done);
-        d.retry = (!done).then_some(t);
-    }
+        |row| receipt(i, row.id.as_ptr()),
+    )
+    .unwrap();
 }
 #[no_mangle]
 extern "C" fn value(e: &Endpoint, k: usize) -> i32 {
@@ -102,7 +85,8 @@ extern "C" fn restart(e: &mut Endpoint) {
 }
 #[no_mangle]
 extern "C" fn upload(e: &mut Endpoint, online: bool) {
-    e.d.upload(e.index, online).unwrap();
+    e.d.flush(online, |row| unsafe { receipt(e.index, row.id.as_ptr()) })
+        .unwrap();
 }
 #[no_mangle]
 extern "C" fn leader(e: &Endpoint) -> u8 {
@@ -111,4 +95,12 @@ extern "C" fn leader(e: &Endpoint) -> u8 {
 #[no_mangle]
 extern "C" fn closed(e: &Endpoint) -> bool {
     e.d.node.links.ring()
+}
+extern "C" {
+    fn receipt(i: usize, p: *const u8);
+}
+#[no_mangle]
+unsafe extern "C" fn queued_id(e: &mut Endpoint, k: usize, out: *mut u8) {
+    let r = e.d.j.get(&mut e.d.flash, k).unwrap();
+    std::ptr::copy_nonoverlapping(r.as_ptr(), out, 72);
 }

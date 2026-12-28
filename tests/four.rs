@@ -1,6 +1,13 @@
 use pdn_link::{node::Node, radio::*};
 #[test]
 fn two_challengers_and_two_supporters() {
+    play(false);
+}
+#[test]
+fn disconnected_supporter_loses_boost() {
+    play(true);
+}
+fn play(disconnect: bool) {
     let mac = |i: usize| [2, 0, 0, 0, 0, i as u8 + 1];
     let mut nodes: [Node; 4] = core::array::from_fn(|i| {
         Node::new(
@@ -16,10 +23,10 @@ fn two_challengers_and_two_supporters() {
     for t in (0..8000).step_by(5) {
         for i in 0..4 {
             if let Some(h) = nodes[i].links.hello(t) {
-                if i > 0 {
+                if i > 0 && !(disconnect && i == 1 && t >= 3000) {
                     nodes[i - 1].links.feed(0, t, &h)
                 }
-                if i < 3 {
+                if i < 3 && !(disconnect && i == 0 && t >= 3000) {
                     nodes[i + 1].links.feed(1, t, &h)
                 }
             }
@@ -48,8 +55,10 @@ fn two_challengers_and_two_supporters() {
     }
     assert_eq!(confirms, 2);
     assert_eq!((nodes[1].game.wins, nodes[2].game.losses), (1, 1));
-    for n in &nodes[1..3] {
-        assert_eq!(n.game.last.unwrap().local.unwrap().boost, 15);
-    }
+    assert_eq!(
+        nodes[1].game.last.unwrap().local.unwrap().boost,
+        if disconnect { 0 } else { 15 }
+    );
+    assert_eq!(nodes[2].game.last.unwrap().local.unwrap().boost, 15);
     assert_eq!((nodes[0].game.records, nodes[3].game.records), (0, 0));
 }

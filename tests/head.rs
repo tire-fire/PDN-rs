@@ -135,3 +135,42 @@ fn bracket_retries_after_a_one_second_blackout() {
     assert!(recovered);
     assert_eq!(tick(&mut h, &mut r, &mut g, 5003)[1], 2);
 }
+
+#[test]
+fn missing_winner_reports_abort_and_reopen_without_unplugging() {
+    let mut h = Head::default();
+    let mut r = Ring::new(H);
+    let mut g = Game::new(true);
+    tick(&mut h, &mut r, &mut g, 0);
+    let mut confirm = [0; 21];
+    confirm[0] = 11;
+    confirm[3..9].copy_from_slice(&M);
+    h.receive(1, M, &confirm, &mut r, &mut g);
+    let bracket = tick(&mut h, &mut r, &mut g, 2);
+    h.receive(3, M, &[12, 1, bracket[2]], &mut r, &mut g);
+    let start = tick(&mut h, &mut r, &mut g, 5003);
+    assert_eq!(start[1], 2);
+    h.receive(5004, M, &[12, 2, start[2]], &mut r, &mut g);
+    for t in [7004, 9005, 11006] {
+        g.step(t, true, 0, None);
+    }
+    g.step(
+        11206,
+        true,
+        1,
+        Some(Draw {
+            raw: 100,
+            boost: 0,
+            never: false,
+        }),
+    );
+    g.step(11207, true, 0, None);
+    g.step(11208, true, 0, None);
+    assert_eq!(g.state, 25);
+    assert!(tick(&mut h, &mut r, &mut g, 25003).is_empty());
+    assert_eq!(tick(&mut h, &mut r, &mut g, 25004)[1], 5);
+    assert_eq!(g.state, 27);
+    g.step(27005, true, 0, None);
+    assert_eq!(tick(&mut h, &mut r, &mut g, 27006)[1], 6);
+    assert_eq!(g.state, 22);
+}

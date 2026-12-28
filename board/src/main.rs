@@ -57,7 +57,11 @@ fn main() -> ! {
     watchdog.set_stage_action(MwdtStage::Stage0, MwdtStageAction::ResetSystem);
     watchdog.enable();
     let mut store = storage::Store::new(p.FLASH);
-    let mut trial = store.as_mut().and_then(|s| s.pending()).unwrap_or(true);
+    use pdn_link::update::BootMode;
+    let mode = store
+        .as_mut()
+        .map_or(BootMode::Recovery, storage::Store::boot_mode);
+    let mut trial = mode == BootMode::Trial;
     if !trial {
         watchdog.disable();
     }
@@ -130,6 +134,20 @@ fn main() -> ! {
             write(false, &[0xaf]);
         }
     };
+    if mode == BootMode::Recovery {
+        println!("Storage metadata unreadable. Check partitions and restart.");
+        draw(millis(), View::recovery());
+        loop {
+            delay.delay_millis(1000);
+        }
+    }
+    let make_receiver = || {
+        if mode == BootMode::Standalone {
+            None
+        } else {
+            storage::receiver()
+        }
+    };
     let online = cfg!(feature = "online");
     let http = net::ClientQueue::new();
     let mut worker = core::pin::pin!(http.run(&mut wifi, &air));
@@ -142,7 +160,7 @@ fn main() -> ! {
         }
     }
     let mut reg = Registration::default();
-    let mut firmware = storage::receiver();
+    let mut firmware = make_receiver();
     let mut held = None;
     let mut seed: Option<Seed> = None;
     let mut playing = false;
@@ -286,7 +304,10 @@ fn main() -> ! {
             }
             if prior == Phase::Pin && reg.phase != Phase::Pin {
                 firmware = None;
-                if reg.phase == Phase::Firmware && cfg!(feature = "relay") {
+                if reg.phase == Phase::Firmware
+                    && cfg!(feature = "relay")
+                    && option_env!("PDN_PASSWORD").is_none()
+                {
                     seed = store
                         .as_mut()
                         .and_then(|s| s.running())
@@ -295,7 +316,7 @@ fn main() -> ! {
                 }
             }
             if reg.phase == Phase::Pin && prior != Phase::Pin {
-                firmware = storage::receiver();
+                firmware = make_receiver();
             }
             if reg.phase == Phase::Fetch {
                 http.fetch(&mut reg);
@@ -312,7 +333,7 @@ fn main() -> ! {
                     if n == 0 {
                         seed = None;
                         reg.reset(now);
-                        firmware = storage::receiver();
+                        firmware = make_receiver();
                     } else {
                         let _ = tx.send(now, [255; 6], &packet[..n]);
                     }
@@ -418,10 +439,7 @@ fn main() -> ! {
         }
 
         if online {
-            if state == 20
-                && (events.upload
-                    || retry.is_some_and(|t| now.wrapping_sub(t) > 500) && node.game.wifi_ready())
-            {
+            if state == 20 && events.upload {
                 uploading = true;
                 retry = None;
             }

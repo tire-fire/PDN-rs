@@ -5,8 +5,6 @@ version="0.1.0"
 [dependencies]
 embassy-time-queue-utils={version="0.3",features=["generic-queue-8"]}
 embassy-net={version="0.9",features=["tcp","udp","dns","dhcpv4","medium-ethernet"]}
-embassy-time="0.5"
-embedded-io-async="0.7"
 embedded-tls={version="=0.19.0",default-features=false,features=["rustpki","alloc"]}
 rand_core="0.6.4"
 sha2={version="0.10",default-features=false}

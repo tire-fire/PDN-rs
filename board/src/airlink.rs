@@ -74,8 +74,7 @@ impl Tx {
     pub fn idle(&self) -> bool {
         !self.active.get() && self.queue.borrow().is_empty()
     }
-    /// Node's closure returns true *only* for confirmed delivery. Pending
-    /// frames stay retryable until complete() matches their exact bytes.
+    /// False covers both rejected and queued sends. Only complete() confirms delivery.
     pub fn send(&self, now: u32, to: Mac, data: &[u8]) -> bool {
         if !(1..=MAX_FRAME).contains(&data.len()) {
             return false;

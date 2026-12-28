@@ -1,9 +1,8 @@
-// Deterministic host adapter for the same Node, display and journal as pdn-io.
+mod device;
+use device::{mac, Device, Ram};
 use pdn_link::{
-    journal::*,
-    node::Node,
-    radio::{Frame, Mac, Profile},
-    server::{self, Legacy},
+    journal::SIZE,
+    radio::{Frame, Profile},
     ui::{Ui, View},
 };
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -17,112 +16,6 @@ upload N   expect N FIELD VALUE   quit
 Fields: state wins losses queued boost links members winner
 Example with one initial hunter: add bounty, cable 0 1, advance-to 0 14 8000,
 wait 150, press 0, wait 200, press 1, wait 200, state (one command per line).";
-struct Ram(Vec<u8>);
-impl Flash for Ram {
-    fn read(&mut self, o: u32, b: &mut [u8]) -> Result<(), Error> {
-        b.copy_from_slice(&self.0[o as usize..][..b.len()]);
-        Ok(())
-    }
-    fn erase(&mut self, o: u32, n: u32) -> Result<(), Error> {
-        self.0[o as usize..][..n as usize].fill(255);
-        Ok(())
-    }
-    fn program(&mut self, o: u32, b: &[u8]) -> Result<(), Error> {
-        for (d, v) in self.0[o as usize..].iter_mut().zip(b) {
-            if *d & v != *v {
-                return Err(Error::Io);
-            }
-            *d = *v;
-        }
-        Ok(())
-    }
-}
-fn mac(i: usize) -> Mac {
-    [2, 0, 0, 0, 0, i as u8 + 1]
-}
-fn storage<T>(x: Result<T, Error>) -> R<T> {
-    x.map_err(|e| format!("journal {e:?}"))
-}
-struct Device {
-    node: Node,
-    p: Profile,
-    flash: Ram,
-    j: Journal,
-    retry: Option<u32>,
-}
-impl Device {
-    fn boot(i: usize, p: Profile, mut flash: Ram) -> R<Self> {
-        let mut owner = [0; 16];
-        owner[..2].copy_from_slice(&p.number.to_le_bytes());
-        let j = storage(Journal::open(&mut flash, owner))?;
-        let mut node = Node::new(mac(i), p);
-        node.game.records = j.count() as u8;
-        node.game.wins = j.stats.wins;
-        node.game.losses = j.stats.losses;
-        node.game.streak = j.stats.streak;
-        Ok(Self {
-            node,
-            p,
-            flash,
-            j,
-            retry: None,
-        })
-    }
-    fn links(&self) -> [bool; 2] {
-        [0, 1].map(|k| self.node.links.connected(k))
-    }
-    fn value(&self, key: &str) -> R<u32> {
-        let g = &self.node.game;
-        Ok(match key {
-            "state" => g.state as u32,
-            "wins" => g.wins,
-            "losses" => g.losses,
-            "queued" => self.j.count() as u32,
-            "winner" => g.tournament.winner.map_or(255, u32::from),
-            "members" => self.node.links.members().len() as u32,
-            "boost" => g.last.and_then(|r| r.local).map_or(0, |d| d.boost),
-            "links" => self.links().iter().filter(|v| **v).count() as u32,
-            _ => return Err("unknown field".into()),
-        })
-    }
-    fn show(&self, i: usize, t: u32) {
-        let g = &self.node.game;
-        println!(
-            "{t:07} #{i} {:04} {} state={} W={} L={} queued={} links={:?} boost={} head={} role={} members={} winner={}",
-            self.p.number,
-            if self.p.hunter { "Hunter" } else { "Bounty" },
-            g.state,
-            g.wins,
-            g.losses,
-            self.j.count(),
-            self.links(),
-            self.value("boost").unwrap(),self.node.links.head()[5],self.node.links.role(),self.node.links.members().len(),self.value("winner").unwrap()
-        );
-    }
-    fn upload(&mut self, i: usize, online: bool) -> R<bool> {
-        if self.j.count() == 0 {
-            return Ok(true);
-        }
-        let mut batch = Vec::new();
-        for k in 0..self.j.count().min(16) {
-            batch.push(Legacy::unpack(storage(self.j.get(&mut self.flash, k))?));
-        }
-        let mut body = [0; 4096];
-        let n = server::encode_legacy(&batch, &mut body).map_err(|e| format!("{e:?}"))?;
-        let mut req = [0; 4608];
-        server::put("https://bench.invalid", &body[..n], &mut req).map_err(|e| format!("{e:?}"))?;
-        println!(
-            "#{i} mock PUT /api/matches {} {}",
-            if online { "200" } else { "offline" },
-            String::from_utf8_lossy(&body[..n])
-        );
-        if online {
-            storage(self.j.ack(&mut self.flash, batch.len()))?;
-            self.node.game.records = self.j.count() as u8;
-        }
-        Ok(self.j.count() == 0)
-    }
-}
 #[derive(Default)]
 struct Sim {
     d: Vec<Device>,
@@ -167,26 +60,21 @@ impl Sim {
         for (src, f) in self.q.drain(..) {
             for (i, d) in self.d.iter_mut().enumerate() {
                 if src != i && (f.to == mac(i) || f.to == [255; 6]) {
-                    d.node.receive(t, mac(src), f.data());
+                    d.receive(t, mac(src), f.data());
                     if self.duplicate {
-                        d.node.receive(t, mac(src), f.data())
+                        d.receive(t, mac(src), f.data())
                     }
                 }
             }
         }
         for (i, d) in self.d.iter_mut().enumerate() {
             let old = d.node.game.state;
-            if old == 8 && d.j.count() == LIMIT {
-                continue;
-            }
             let pressed = button.is_some_and(|(n, secondary)| n == i && (old != 28 || secondary));
-            let e = d.node.tick(
+            d.tick(
                 t,
-                pressed as u8,
-                || {
-                    self.serial += 1;
-                    self.serial.to_le_bytes()
-                },
+                pressed,
+                &mut self.serial,
+                !self.offline,
                 |f| {
                     if self.blackout {
                         return false;
@@ -199,27 +87,8 @@ impl Sim {
                     self.q.push((i, *f));
                     true
                 },
-            );
-            if let Some(m) = d.node.completed() {
-                let g = &d.node.game;
-                storage(d.j.append(
-                    &mut d.flash,
-                    &m.pack(Stats {
-                        wins: g.wins,
-                        losses: g.losses,
-                        streak: g.streak,
-                    }),
-                ))?;
-                d.node.game.records = d.j.count() as u8;
-            }
-            if d.node.game.state == 20
-                && (e.upload
-                    || d.retry.is_some_and(|s| t.wrapping_sub(s) > 500) && d.node.game.wifi_ready())
-            {
-                let done = d.upload(i, !self.offline)?;
-                d.node.game.upload_response(t, done);
-                d.retry = (!done).then_some(t);
-            }
+                |_| {},
+            )?;
             if d.node.game.state != old {
                 d.show(i, t)
             }
@@ -332,7 +201,7 @@ impl Sim {
             }
             ["upload", a] => {
                 let i = id(a)?;
-                self.d[i].upload(i, !self.offline)?;
+                self.d[i].flush(!self.offline, |_| {})?;
             }
             ["display", a] => {
                 let d = &self.d[id(a)?];
@@ -402,4 +271,69 @@ fn main() -> R<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pdn_link::{
+        journal::{Stats, LIMIT},
+        server::Legacy,
+    };
+    fn queued(count: usize) -> Sim {
+        let mut sim = Sim::default();
+        sim.add(true).unwrap();
+        let d = &mut sim.d[0];
+        for i in 1..=count {
+            let mut id = [0; 37];
+            id[..36].copy_from_slice(format!("{i:036}").as_bytes());
+            let row = Legacy {
+                id,
+                hunter: *b"0010",
+                bounty: *b"0011",
+                hunter_won: true,
+                hunter_ms: 100,
+                bounty_ms: 200,
+            }
+            .pack(Stats::default());
+            assert!(d.j.append(&mut d.flash, &row).unwrap());
+        }
+        sim.run("reboot 0").unwrap();
+        sim
+    }
+    #[test]
+    fn successful_batches_do_not_spend_failure_retries() {
+        for count in [64, 65, LIMIT] {
+            for interrupt in [false, true] {
+                let mut sim = queued(count);
+                sim.d[0].node.game.state = 18;
+                sim.t = 8005;
+                sim.step(None).unwrap();
+                assert_eq!(sim.d[0].j.count(), count - 16);
+                if interrupt {
+                    sim.offline = true;
+                    sim.step(None).unwrap();
+                    assert_eq!(sim.d[0].j.count(), count - 16);
+                    sim.offline = false;
+                }
+                sim.run("wait 2500").unwrap();
+                assert_eq!((sim.d[0].node.game.state, sim.d[0].j.count()), (6, 0));
+            }
+        }
+    }
+    #[test]
+    fn full_journal_keeps_discovery_live_without_admission() {
+        let mut sim = queued(LIMIT);
+        sim.add(false).unwrap();
+        for _ in 0..2 {
+            sim.run("cable 0 1").unwrap();
+            sim.run("wait 2000").unwrap();
+            sim.run("expect 0 links 1").unwrap();
+            sim.run("expect 0 state 8").unwrap();
+            sim.run("disconnect 0").unwrap();
+            sim.run("wait 2000").unwrap();
+            sim.run("expect 0 links 0").unwrap();
+            assert_eq!(sim.d[0].j.count(), LIMIT);
+        }
+    }
 }

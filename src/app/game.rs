@@ -1,4 +1,4 @@
-// One state transition per loop. Caller authenticates match identity and sender slot.
+// Caller checks match ID and sender slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Draw {
     pub raw: i32,
@@ -138,14 +138,13 @@ impl Game {
             .checked_div(self.matches_played)
             .unwrap_or(0)
     }
-    // Match the PDN's volatile player stats, including pity times and penalties.
-    fn record_reaction(&mut self, ms: u32) {
-        self.last_reaction = ms;
-        self.total_reaction = self.total_reaction.wrapping_add(ms);
-    }
     fn finish(&mut self) {
         self.matches_played += 1;
+        self.last_reaction = self.local.map_or(0, |d| d.raw as u32);
+        self.total_reaction = self.total_reaction.wrapping_add(self.last_reaction);
+        let tied = matches!((self.local,self.remote),(Some(a),Some(b)) if !a.never && !b.never && a.effective()==b.effective());
         self.won = match (self.local, self.remote) {
+            _ if tied => self.tournament.wins_tie(),
             (_, Some(b)) if b.never => true,
             (Some(a), Some(b)) if !a.never => a.effective() < b.effective(),
             _ => false,
@@ -158,11 +157,10 @@ impl Game {
             self.streak = 0;
         }
         let hunter = self.tournament.slot.unwrap_or(self.hunter);
-        let tie = matches!((self.local,self.remote),(Some(a),Some(b)) if !a.never&&!b.never&&a.effective()==b.effective());
         self.last = Some(Record {
             local: self.local,
             remote: self.remote,
-            hunter_won: !tie && (self.won == hunter),
+            hunter_won: !tied && (self.won == hunter),
         });
         if self.tournament.slot.is_none() {
             self.records = self.records.saturating_add(1);
@@ -186,10 +184,9 @@ impl Game {
     ) -> Effects {
         let mut out = Effects::default();
         let elapsed = now.wrapping_sub(self.entered);
-        if (13..=16).contains(&self.state) {
+        if (13..=16).contains(&self.state) && !self.remote.is_some_and(|d| d.never) {
             if let Some(mut d) = remote.filter(|d| d.raw >= 0) {
                 d.boost = d.boost.min(270);
-                d.never |= self.remote.is_some_and(|prev| prev.never);
                 self.remote = Some(d);
             }
         }
@@ -200,7 +197,6 @@ impl Game {
                 boost: 15 * u32::from(self.supporters.min(18)),
                 never: false,
             });
-            self.record_reaction(reaction.wrapping_add(self.penalty));
             out.draw = self.local;
         }
         match self.state {
@@ -222,7 +218,7 @@ impl Game {
                 } else if self.local.is_some() {
                     self.enter(15, now);
                 } else if elapsed > 4000 && self.tournament.slot.is_some() {
-                    let won = self.tournament.slot == Some(false);
+                    let won = self.tournament.wins_tie();
                     self.tournament.local_result(won);
                     self.enter(if won { 24 } else { 25 }, now);
                 } else if !connected || elapsed > 4000 {
@@ -232,13 +228,12 @@ impl Game {
             15 | 16 => {
                 let expired = elapsed > if self.state == 15 { 2500 } else { 750 };
                 // Preserve the reference's press and NEVER_PRESSED on the same late tick.
-                if self.state == 16 && expired {
+                if self.state == 16 && expired && (self.local.is_none() || out.draw.is_some()) {
                     self.local = Some(Draw {
                         raw: reaction as i32,
                         boost: self.local.map_or(0, |d| d.boost),
                         never: true,
                     });
-                    self.record_reaction(reaction);
                     out.never = Some(Draw {
                         raw: reaction as i32,
                         boost: 0,
@@ -275,6 +270,10 @@ impl Game {
                 out.upload = true;
             }
             20 if elapsed > 10000 => self.enter(6, now),
+            20 if self.retry_pending && elapsed > 500 => {
+                self.retry_pending = false;
+                out.upload = true;
+            }
             6 if elapsed > 60000 => self.enter(7, now),
             7 if elapsed > 100 => {
                 self.pulses += 1;
@@ -361,10 +360,6 @@ impl Game {
             SupportEvent::Draw => {}
         }
     }
-    /// MACs are mapped to stable bit positions by the caller.
-    pub fn support_roster(&mut self, live: u64, confirmed: u64) {
-        self.supporters = (live & confirmed).count_ones().min(18) as u8;
-    }
     pub fn symbol(&mut self, now: u32, event: SymbolEvent) {
         match (self.state, event) {
             (28, SymbolEvent::Offered { local, fdn }) if local == fdn => self.symbol_ready = true,
@@ -398,13 +393,10 @@ impl Game {
             self.enter(6, now);
         }
     }
-    pub fn wifi_ready(&mut self) -> bool {
-        self.state == 20 && core::mem::take(&mut self.retry_pending)
-    }
 }
 
 /// IDs are ranks in the sorted MAC roster. The order array holds the shuffled
-/// bracket supplied by the coordinator. Network authentication lives upstream.
+/// bracket supplied by the coordinator. Callers check sender MACs against the roster.
 #[derive(Default)]
 pub struct Tournament {
     pub slot: Option<bool>,
@@ -417,6 +409,8 @@ pub struct Tournament {
     cursor: usize,
     pub eliminated: u64,
     pub pair: Option<[u8; 2]>,
+    outcome: Option<[u8; 3]>,
+    progress_at: u32,
     pub index: Option<u8>,
     pub winner: Option<u8>,
 }
@@ -432,40 +426,70 @@ impl Default for Round {
         }
     }
 }
-fn mask(size: u8) -> u64 {
-    if size == 64 {
-        u64::MAX
-    } else {
-        (1u64 << size) - 1
-    }
+pub(super) fn mask(size: usize) -> u64 {
+    ((1u128 << size) - 1) as u64
 }
 impl Tournament {
+    // Same tie-break as a shootout where neither player pressed. Ordinary duels
+    // have no slot and retain the legacy dual-loss display on equal times.
+    fn wins_tie(&self) -> bool {
+        self.slot == Some(false)
+    }
     fn local_result(&mut self, won: bool) {
-        if let Some([a, b]) = self.pair {
-            if won {
-                self.eliminated |= 1 << if a == self.me { b } else { a };
-                self.pair = None;
-            }
+        if let (true, Some([a, b])) = (won, self.pair) {
+            self.resolve(self.me, if self.me == a { b } else { a });
         }
     }
-    /// Caller supplies an authenticated result. Only the head folds in late results.
+    fn resolve(&mut self, winner: u8, loser: u8) {
+        self.eliminated |= 1 << loser;
+        self.pair = None;
+        self.outcome = self.index.map(|index| [index, winner, loser]);
+    }
+    // Only the head needs late ACKs after progression. Extra peer ACKs compete with the next pairing.
+    pub(super) fn accept_report(&mut self, index: u8, winner: u8, loser: u8, head: bool) -> bool {
+        (head || self.index == Some(index)) && self.outcome == Some([index, winner, loser])
+            || self.result(index, winner, loser, head)
+    }
+    /// Apply a result once. The caller checks the reporting MAC against the roster.
     pub fn result(&mut self, index: u8, winner: u8, loser: u8, head: bool) -> bool {
         let Some(current) = self.index else {
             return false;
         };
-        if self.winner.is_some()
-            || winner >= self.size
-            || loser >= self.size
-            || index > current
-            || (!head && index != current)
-            || self.eliminated & (1 << loser) != 0
+        if winner == loser || winner >= self.size || loser >= self.size {
+            return false;
+        }
+        let claim = [winner, loser];
+        if index == current {
+            if self.winner.is_some()
+                || !(self.pair == Some(claim) || self.pair == Some([loser, winner]))
+            {
+                return false;
+            }
+            self.resolve(winner, loser);
+            return true;
+        }
+        // The head may catch up on a skipped opening pair, but never
+        // mutate the current pair or reverse a completed elimination.
+        if !head || index > current || self.winner.is_some() || self.order.len != self.size as usize
+        {
+            return false;
+        }
+        let Some(pair) = self.order.ids[..self.order.len]
+            .chunks_exact(2)
+            .nth(index as usize)
+        else {
+            return false;
+        };
+        if !pair.contains(&winner)
+            || !pair.contains(&loser)
+            || self
+                .pair
+                .is_some_and(|p| p.contains(&winner) || p.contains(&loser))
+            || self.eliminated & ((1 << winner) | (1 << loser)) != 0
         {
             return false;
         }
         self.eliminated |= 1 << loser;
-        if index == current {
-            self.pair = None;
-        }
         true
     }
 }
@@ -498,7 +522,7 @@ impl Game {
             return false;
         }
         t.confirmed |= 1 << member;
-        t.size >= 2 && t.confirmed == mask(t.size)
+        t.size >= 2 && t.confirmed == mask(t.size as usize)
     }
     /// The head calls this after all confirms, peers on receipt of its bracket.
     pub fn bracket(&mut self, now: u32, order: &[u8]) -> bool {
@@ -515,6 +539,7 @@ impl Game {
         }
         t.order.ids[..order.len()].copy_from_slice(order);
         t.order.len = order.len();
+        t.progress_at = now;
         self.enter(23, now);
         true
     }
@@ -540,6 +565,15 @@ impl Game {
             self.abort(now);
             return;
         }
+        // Allow 1.5 s delivery, 6 s countdown, 4 s draw, 2.5 s grace and
+        // two 1.5 s report windows. Members also recover if the abort was lost.
+        if (self.state == 23 || t.index.is_some())
+            && (!head || t.pair.is_some())
+            && now.wrapping_sub(t.progress_at) > if head { 20_000 } else { 25_000 }
+        {
+            self.abort(now);
+            return;
+        }
         if head && self.state == 22 && t.size < 2 && t.confirmed != 0 {
             if now.wrapping_sub(*t.short.get_or_insert(now)) > 3000 {
                 self.abort(now);
@@ -561,13 +595,14 @@ impl Game {
             || a >= t.size
             || b >= t.size
             || a == b
-            || snapshot & (!mask(t.size) | (1 << a) | (1 << b)) != 0
+            || snapshot & (!mask(t.size as usize) | (1 << a) | (1 << b)) != 0
         {
             return false;
         }
         t.eliminated = snapshot;
         t.index = Some(index);
         t.pair = Some([a, b]);
+        t.progress_at = now;
         if t.me == a || t.me == b {
             t.slot = Some(t.me == a.min(b));
             self.enter(13, now);
@@ -671,6 +706,98 @@ mod tests {
         }
     }
     #[test]
+    fn delayed_tick_keeps_prior_press_and_final_remote_result() {
+        let mut g = Game::new(true);
+        g.start(0);
+        let t = countdown(&mut g, 0);
+        g.step(t + 100, true, 1, Some(normal(200)));
+        let e = g.step(t + 851, true, 0, None);
+        assert!(e.never.is_none());
+        assert_eq!(g.last.unwrap().local, Some(normal(100)));
+        let mut g = Game::new(true);
+        g.start(0);
+        let t = countdown(&mut g, 0);
+        let final_result = Draw {
+            raw: 925,
+            boost: 0,
+            never: true,
+        };
+        g.step(t + 100, true, 0, Some(final_result));
+        g.step(t + 101, true, 1, Some(normal(1000)));
+        assert_eq!(g.last.unwrap().remote, Some(final_result));
+    }
+    #[test]
+    fn abandoned_draw_does_not_change_completed_average() {
+        let mut g = Game::new(true);
+        g.start(0);
+        let t = countdown(&mut g, 0);
+        g.step(t + 100, true, 1, None);
+        g.step(t + 2601, true, 0, None);
+        assert_eq!(g.state, 8);
+        g.start(9000);
+        let t = countdown(&mut g, 9000);
+        g.step(t + 200, true, 1, Some(normal(250)));
+        g.step(t + 201, true, 0, None);
+        assert_eq!((g.matches_played, g.average_reaction()), (1, 200));
+    }
+    #[test]
+    fn tournament_tie_agrees_even_with_reversed_bracket_and_boost() {
+        for me in [0, 1] {
+            let mut g = Game::new(true);
+            g.propose(0, me, 2);
+            assert!(g.bracket(0, &[1, 0]));
+            assert_eq!(g.advance(5001, false), Some([1, 0]));
+            let t = countdown(&mut g, 5001);
+            g.supporters = me;
+            let boost = 15 * u32::from(1 - me);
+            let remote = Draw {
+                raw: 100 + boost as i32,
+                boost,
+                never: false,
+            };
+            let pressed = t + 100 + 15 * u32::from(me);
+            g.step(pressed, true, 1, Some(remote));
+            g.step(pressed + 1, true, 0, None);
+            g.step(pressed + 2, true, 0, None);
+            assert_eq!(g.wins, u32::from(me));
+            assert!(g.tournament.accept_report(0, 1, 0, true));
+            assert!(!g.tournament.result(0, 0, 1, true));
+            g.advance(pressed + 3, false);
+            assert_eq!(g.tournament.winner, Some(1));
+        }
+    }
+    #[test]
+    fn pair_timeout_survives_clock_wrap_and_missing_abort() {
+        for (head, limit) in [(true, 20_000), (false, 25_000)] {
+            let mut g = Game::new(true);
+            g.propose(0, 2, 3);
+            assert!(g.bracket(0, &[0, 1, 2]));
+            let start = u32::MAX - 100;
+            assert!(g.pairing(start, 0, [0, 1], 0));
+            if !head {
+                assert!(g.tournament.result(0, 0, 1, false));
+            }
+            g.ring(start.wrapping_add(limit), true, head);
+            assert_eq!(g.state, 24);
+            g.ring(start.wrapping_add(limit + 1), true, head);
+            assert_eq!(g.state, 27);
+        }
+    }
+    #[test]
+    fn lost_report_ack_survives_next_pairing() {
+        let mut g = Game::new(true);
+        g.propose(0, 3, 4);
+        assert!(g.bracket(0, &[0, 1, 2, 3]));
+        assert_eq!(g.advance(5001, false), Some([0, 1]));
+        assert!(g.tournament.accept_report(0, 1, 0, true));
+        assert_eq!(g.advance(5002, false), Some([2, 3]));
+        assert!(!g.tournament.accept_report(0, 1, 0, false));
+        assert!(g.tournament.accept_report(0, 1, 0, true));
+        assert!(!g.tournament.accept_report(0, 0, 1, true));
+        assert_eq!(g.tournament.eliminated, 1);
+        assert_eq!(g.tournament.pair, Some([2, 3]));
+    }
+    #[test]
     fn tied_display_and_record() {
         for hunter in [false, true] {
             let mut g = Game::new(hunter);
@@ -687,25 +814,26 @@ mod tests {
         let mut g = Game::new(true);
         g.records = 2;
         g.enter(20, 0);
-        for i in 1..=3 {
+        for i in [1000, 2000, 3000] {
             g.upload_response(i, false);
-            assert!(g.wifi_ready());
-            assert!(!g.wifi_ready());
+            assert!(!g.step(i + 500, true, 0, None).upload);
+            assert!(g.step(i + 501, true, 0, None).upload);
+            assert!(!g.step(i + 502, true, 0, None).upload);
         }
-        g.upload_response(4, false);
+        g.upload_response(4000, false);
         assert_eq!((g.state, g.records), (6, 2));
-        g.upload_response(5, true);
+        g.upload_response(4001, true);
         assert_eq!(g.records, 2);
-        g.step(60004, true, 0, None);
+        g.step(64000, true, 0, None);
         assert_eq!(g.state, 6);
-        g.step(60005, true, 0, None);
+        g.step(64001, true, 0, None);
         assert_eq!(g.state, 7);
         for i in 1..=21 {
-            g.step(60005 + 101 * i, true, 0, None);
+            g.step(64001 + 101 * i, true, 0, None);
         }
         assert_eq!(g.state, 8);
-        g.enter(20, 64000);
-        g.upload_response(64001, true);
+        g.enter(20, 68000);
+        g.upload_response(68001, true);
         assert_eq!((g.state, g.records), (6, 0));
     }
     #[test]
@@ -733,11 +861,9 @@ mod tests {
         assert_eq!(g.state, 8);
     }
     #[test]
-    fn supporter_filter_and_cap() {
+    fn supporter_boost_cap() {
         let mut g = Game::new(true);
-        g.support_roster(0b1011, 0b1101);
-        assert_eq!(g.supporters, 2);
-        g.support_roster(u64::MAX, u64::MAX);
+        g.supporters = u8::MAX;
         g.start(0);
         let t = countdown(&mut g, 0);
         assert_eq!(g.step(t + 100, true, 1, None).draw.unwrap().boost, 270);
@@ -760,6 +886,7 @@ mod tests {
         assert!(!g.tournament.result(1, 1, 2, true));
         assert!(g.tournament.result(0, 1, 2, true));
         assert!(!g.tournament.result(0, 1, 2, true));
+        assert_eq!(g.tournament.eliminated, 1 << 2);
         assert_eq!(g.advance(5004, false), Some([1, 0]));
         assert_eq!(g.tournament.slot, Some(true));
         assert!(!g.hunter);

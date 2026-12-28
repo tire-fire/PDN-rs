@@ -88,6 +88,7 @@ fn live_profile_update_supersedes_stale_retry() {
     );
     profile[12] = b'B';
     a.wire_profile = Some(profile);
+    let role = a.links.role();
     a.tick(
         101,
         0,
@@ -95,6 +96,8 @@ fn live_profile_update_supersedes_stale_retry() {
         |f| {
             if f.data()[0] == 15 {
                 sent += 1;
+                assert_eq!(f.data()[2], role);
+                assert_eq!(&f.data()[3..31], &profile);
                 b.receive(101, [1; 6], f.data())
             }
             true
@@ -102,8 +105,7 @@ fn live_profile_update_supersedes_stale_retry() {
     );
     assert_eq!(sent, 2);
     b.tick(101, 0, || [0; 16], |_| true);
-    assert_eq!(b.peer_context(1).unwrap().player, profile);
-    assert_eq!(b.peer_context(1).unwrap().role, a.links.role());
+    assert!(b.links.connected(1));
 }
 
 #[test]
@@ -129,13 +131,10 @@ fn stale_ack_completion_cannot_start_or_replace_current_session() {
     }
     let init = Frame::command(
         [2; 6],
-        Profile {
-            hunter: true,
-            number: 1001,
-        },
+        *b"1001",
+        true,
         id([6; 16]),
-        6,
-        None,
+        MatchCommand::Offer { receipts: true },
         11,
     );
     bounty.receive(21, [1; 6], init.data());
@@ -159,4 +158,78 @@ fn stale_ack_completion_cannot_start_or_replace_current_session() {
     assert_eq!(bounty.game.state, 8);
     bounty.delivered(23, [1; 6], ack.data());
     assert_eq!(bounty.game.state, 13);
+}
+
+#[test]
+fn connecting_link_keeps_the_matching_profile_during_eviction() {
+    let mut a = Node::new(
+        [1; 6],
+        Profile {
+            number: 1,
+            hunter: true,
+        },
+    );
+    let mut b = Node::new(
+        [2; 6],
+        Profile {
+            number: 2,
+            hunter: false,
+        },
+    );
+    a.links.feed(0, 0, &b.links.hello(0).unwrap());
+    a.tick(0, 0, || [0; 16], |_| true);
+    for n in 2..=12 {
+        let frame = Frame::profile(
+            [1; 6],
+            Profile {
+                number: n as u16,
+                hunter: n != 2,
+            },
+            0,
+            1,
+        );
+        a.receive(n as u32, [n; 6], frame.data());
+    }
+    let mut offered = false;
+    a.tick(
+        20,
+        0,
+        || [1; 16],
+        |f| {
+            if let Some((
+                _,
+                Message::Match(_, true, player, MatchCommand::Offer { receipts: true }),
+            )) = Message::parse(f.data())
+            {
+                assert_eq!(f.to, [2; 6]);
+                assert_eq!(player, *b"0001");
+                offered = true;
+            }
+            true
+        },
+    );
+    assert!(a.links.connected(0));
+    assert!(offered);
+}
+
+#[test]
+fn wire_identity_is_separate_from_the_receipt_capability() {
+    let player = *b"A125";
+    for receipts in [false, true] {
+        for cmd in [
+            MatchCommand::Offer { receipts },
+            MatchCommand::Accept { receipts },
+        ] {
+            let id = id([7; 16]);
+            let f = Frame::command([2; 6], player, true, id, cmd, 29);
+            let Some((29, Message::Match(mid, true, other, decoded))) = Message::parse(f.data())
+            else {
+                panic!("invalid handshake")
+            };
+            assert_eq!((mid, other, decoded.code()), (id, player, cmd.code()));
+            assert!(
+                matches!(decoded, MatchCommand::Offer{receipts:r}|MatchCommand::Accept{receipts:r} if r==receipts)
+            );
+        }
+    }
 }

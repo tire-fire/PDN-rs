@@ -15,17 +15,20 @@ impl Roll {
     fn contains(&self, id: Mac) -> bool {
         self.macs[..self.len].contains(&id)
     }
-    fn add(&mut self, id: Mac) {
+    fn add(&mut self, id: Mac) -> Option<usize> {
         if self.contains(id) {
-            return;
+            return None;
         }
-        if self.len < MAX {
-            self.macs[self.len] = id;
+        let slot = if self.len < MAX {
             self.len += 1;
+            self.len - 1
         } else {
-            self.macs[self.cursor] = id;
-            self.cursor = (self.cursor + 1) % MAX;
-        }
+            let slot = self.cursor;
+            self.cursor = (slot + 1) % MAX;
+            slot
+        };
+        self.macs[slot] = id;
+        Some(slot)
     }
 }
 #[derive(Default)]
@@ -37,7 +40,7 @@ pub struct Posse {
     confirmed: Roll,
     pub(crate) seq: [u8; 4],
     phase: u8,
-    notified: usize,
+    new_joins: u32,
     pressed: bool,
     cascade: bool,
     renew: bool,
@@ -75,7 +78,7 @@ impl Posse {
         if self.downstream != down {
             if self.downstream.is_some() {
                 self.joined = Roll::default();
-                self.notified = 0;
+                self.new_joins = 0;
                 self.confirmed = Roll::default();
                 self.result = None;
             }
@@ -107,13 +110,15 @@ impl Posse {
             }
             [20, rest @ ..] if rest.len() == 7 && rest[..6] == me => {
                 if !self.filters[1].duplicate(from, rest[6], now) {
-                    self.joined.add(from)
+                    if let Some(slot) = self.joined.add(from) {
+                        self.new_joins |= 1 << slot;
+                    }
                 }
             }
             [7, rest @ ..] if rest.len() == 7 && rest[..6] == from => {
                 // The matching join may arrive later. Count only their intersection.
                 if !self.filters[2].duplicate(from, rest[6], now) {
-                    self.confirmed.add(from)
+                    self.confirmed.add(from);
                 }
             }
             [6, event, seq, mac @ ..] if self.challenger == Some(from) && mac == from => {
@@ -264,14 +269,16 @@ impl Posse {
         // The countdown broadcast may beat the role cascade down a long chain.
         // A first join proves that the player can now recognize this challenger.
         if self.phase == 13 && state == 13 && self.upstream.is_none() && self.downstream.is_some() {
-            for &peer in &self.joined.macs[self.notified..self.joined.len] {
+            while self.new_joins != 0 {
+                let peer = self.joined.macs[self.new_joins.trailing_zeros() as usize];
+                self.new_joins &= self.new_joins - 1;
                 let mut countdown = [0; 9];
                 countdown[0] = 6;
                 countdown[3..].copy_from_slice(&me);
                 send(&Frame::raw(peer, &countdown));
             }
         }
-        self.notified = self.joined.len;
+        self.new_joins = 0;
         self.phase = state;
         if let Some(q) = &mut self.result {
             if q.poll(now, &mut |f| {
@@ -320,6 +327,37 @@ mod regression {
             assert!(!frame.data().starts_with(&[6, 0]));
             true
         });
+    }
+    #[test]
+    fn replacement_during_countdown_is_notified_once() {
+        let mut p = Posse::default();
+        let head = [1; 6];
+        p.topology(None, Some([2; 6]));
+        let mut g = Game::new(true);
+        let join = [20, 1, 1, 1, 1, 1, 1, 1];
+        for n in 2..=19 {
+            p.receive(1, head, [n; 6], &join, &mut g);
+        }
+        p.tick(2, head, 13, false, &mut |_| true);
+        for n in [20, 21] {
+            p.receive(3, head, [n; 6], &join, &mut g);
+        }
+        let mut seen = 0;
+        for t in 4..6 {
+            p.tick(t, head, 13, false, &mut |f| {
+                if f.data()[0] == 6 {
+                    assert_eq!(t, 4);
+                    assert_eq!(f.to, [20 + seen; 6]);
+                    seen += 1;
+                }
+                true
+            });
+        }
+        assert_eq!(seen, 2);
+        p.receive(6, head, [20; 6], &[7, 20, 20, 20, 20, 20, 20, 1], &mut g);
+        assert_eq!(p.count(), 1);
+        p.topology(None, None);
+        assert_eq!(p.count(), 0);
     }
     #[test]
     fn countdown_cancellation_disarms_supporter() {
