@@ -1,14 +1,15 @@
 use pdn_link::{node::Node, radio::*};
 #[test]
 fn closed_ring() {
-    run(0, false);
-    run(1, false);
-    run(4, false);
-    run(1, true);
+    run::<4>(0, false);
+    run::<4>(1, false);
+    run::<4>(4, false);
+    run::<4>(1, true);
+    run::<3>(0, true);
 }
-fn run(mut drops: u8, current: bool) {
+fn run<const N: usize>(mut drops: u8, current: bool) {
     let mac = |i: usize| [2, 0, 0, 0, 0, i as u8 + 1];
-    let mut nodes: [Node; 4] = core::array::from_fn(|i| {
+    let mut nodes: [Node; N] = core::array::from_fn(|i| {
         Node::new(
             mac(i),
             Profile {
@@ -23,20 +24,20 @@ fn run(mut drops: u8, current: bool) {
         }
     }
     let mut frames = Vec::<(usize, Frame)>::new();
-    let mut reaction = [None; 4];
-    let mut old = [0; 4];
+    let mut reaction = [None; N];
+    let mut old = [0; N];
     for t in (0..40000).step_by(10) {
-        for i in 0..4 {
+        for i in 0..N {
             if let Some([down, up]) = nodes[i].links.jack_frames(t) {
-                nodes[(i + 3) % 4].links.feed(0, t, &up);
-                nodes[(i + 1) % 4].links.feed(1, t, &down);
+                nodes[(i + N - 1) % N].links.feed(0, t, &up);
+                nodes[(i + 1) % N].links.feed(1, t, &down);
             }
         }
         for (src, f) in frames.drain(..) {
             if current {
                 assert!(!matches!(f.data()[0], 17..=19));
                 if f.data().starts_with(&[11, 6]) {
-                    assert_eq!(f.data()[3], 4);
+                    assert_eq!(f.data()[3], N as u8);
                     assert!(f.data().ends_with(&mac(src)));
                     assert_ne!(f.data()[2], 0);
                 }
@@ -83,11 +84,11 @@ fn run(mut drops: u8, current: bool) {
             );
             old = states
         }
-        if states == [26; 4] {
+        if states == [26; N] {
             break;
         }
     }
-    assert_eq!(old, [26; 4]);
+    assert_eq!(old, [26; N]);
     assert_eq!(drops, 0);
     for n in nodes {
         assert_eq!(n.game.tournament.winner, Some(0));

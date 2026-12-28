@@ -1,4 +1,4 @@
-// The first auxiliary sector belongs to C++ migration. Two alternating
+// The first five auxiliary sectors hold migration receipts. Two alternating
 // sectors keep the previous ten crashes readable while starting a new page.
 use crate::{
     api::crash::{Details, Record},
@@ -8,7 +8,7 @@ const KEEP: u32 = 10;
 const SIZE: usize = 64;
 fn offset(number: u32) -> u32 {
     let i = number - 1;
-    4096 * (1 + i / KEEP % 2) + i % KEEP * SIZE as u32
+    crate::shared::legacy::RECEIPTS + 4096 * (i / KEEP % 2) + i % KEEP * SIZE as u32
 }
 fn word(b: &[u8]) -> u32 {
     u32::from_le_bytes(b[..4].try_into().unwrap())

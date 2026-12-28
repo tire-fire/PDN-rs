@@ -65,7 +65,8 @@ struct Inputs {
         const bool buttonArmed = page == 1, hasConfirmed = page == 2 || page >= 5;
         const int lastResult = page < 3 ? 0 : (page % 2 ? 1 : -1);
         Display* d = &display;
-        const std::string nameA, nameB, winnerName;
+        const std::string nameA = value ? "ALPHA" : "", nameB = value ? "BETA" : "";
+        const std::string winnerName = nameA;
         const char* header = page ? "VICTORY" : "DEFEAT";
         switch (state) {
             case 97: case 98:
@@ -91,7 +92,10 @@ struct Inputs {
             case 31:
                 d->setGlyphMode(FontMode::TEXT)->drawText("Unable to", 12, 26)->drawText("Locate Asset", 0, 42);
                 break;
-            case 32: d->setGlyphMode(FontMode::TEXT)->drawText("Welcome", 0, 24); break;
+            case 32:
+                d->setGlyphMode(FontMode::TEXT)->drawText("Welcome", 0, 24);
+                if (value) d->drawText("Sean", 0, 44);
+                break;
             case 33:
                 d->setGlyphMode(FontMode::TEXT)->drawText("Choose Role", 3, 16);
                 if (page) d->drawButton("HUNTER", 64, 36)->drawText("BOUNTY", 25, 56);
@@ -129,6 +133,17 @@ struct Inputs {
 int main(int argc, char** argv) {
     Inputs in{};
     auto& d = in.display;
+    if (argc == 2 && !std::strcmp(argv[1], "metrics")) {
+        d.setGlyphMode(FontMode::TEXT_INVERTED_SMALL);
+        for (int c = 32; c <= 126; ++c) {
+            int advance = u8g2_GetGlyphWidth(&d.screen, c);
+            int bearing = d.screen.glyph_x_offset;
+            int width = d.screen.font_decode.glyph_width;
+            std::putchar(bearing > 0 ? bearing : 0);
+            std::putchar(width ? width + bearing : advance);
+        }
+        return 0;
+    }
     if (argc == 2 && !std::strcmp(argv[1], "glyphs")) {
         for (auto mode : {FontMode::TEXT_INVERTED_SMALL, FontMode::TEXT_INVERTED_LARGE}) {
             d.setGlyphMode(mode);

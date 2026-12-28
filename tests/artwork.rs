@@ -177,6 +177,62 @@ fn compare_with_cpp() {
             [0, state.into(), 0, 0, 0, 0, 0, 0, 0],
         );
     }
-    assert_eq!(count, 219);
+    use pdn_link::server::{decode_player, Phase, Registration};
+    let mut reg = Registration::default();
+    for (phase, state, hunter) in [
+        (Phase::ChooseTeam, 33, true),
+        (Phase::ChooseTeam, 33, false),
+        (Phase::Failure, 31, false),
+        (Phase::Demo, 34, false),
+    ] {
+        reg.phase = phase;
+        reg.hunter_selected = hunter;
+        compare(
+            View::registration(&reg),
+            [0, state, hunter.into(), 0, 0, 0, 0, 0, 0],
+        );
+    }
+    let mut data = vec![10, 16];
+    data.extend([1; 16]);
+    data.extend(b"\x22\x04Sean\x32\x10");
+    data.extend([2; 16]);
+    data.extend(b"\x3a\x06Hunter");
+    reg.player = Some(decode_player(&data).unwrap());
+    reg.phase = Phase::Welcome;
+    compare(View::registration(&reg), [0, 32, 0, 1, 0, 0, 0, 0, 0]);
+
+    for local in [1, 3] {
+        let mut n = Node::new(
+            [local; 6],
+            Profile {
+                number: 9001,
+                hunter: true,
+            },
+        );
+        n.ring.set_name(b"ALPHA");
+        let mut offer = vec![11, 6, 0, 3];
+        for id in 1..=3 {
+            offer.extend([id; 6]);
+        }
+        n.ring.receive(0, [2; 6], [2; 6], &offer, &mut n.game);
+        for (id, name) in [(1, &b"ALPHA"[..]), (2, &b"BETA"[..])] {
+            let mut confirm = vec![11, 0, 0];
+            confirm.extend([id; 6]);
+            confirm.extend(name);
+            confirm.resize(21, 0);
+            n.ring.receive(1, [2; 6], [id; 6], &confirm, &mut n.game);
+        }
+        let mut controls = Controls::default();
+        n.game.tournament.pair = Some([0, 1]);
+        n.game.state = 24;
+        compare(controls.view(&n, 1, 0), [0, 24, 0, 1, 0, 0, 0, 0, 0]);
+        n.game.state = 26;
+        n.game.tournament.winner = Some(0);
+        compare(
+            controls.view(&n, 1, 0),
+            [0, 26, i64::from(local == 1), 1, 0, 0, 0, 0, 0],
+        );
+    }
+    assert_eq!(count, 228);
     println!("Matched {count} full C++ framebuffers");
 }

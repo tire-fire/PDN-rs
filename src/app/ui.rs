@@ -412,8 +412,7 @@ impl Ui {
             }
         }
         if v.state == 20 {
-            let wave = 1000 - (age % 2000).abs_diff(1000);
-            display[12] = dim(palette(false, 0), 5 + wave / 11);
+            display[12] = art::transmit(age);
         }
         if v.state == 19 && age >= 1750 && matches!((age-1750)%1000,0..=199|501..=699) {
             display[12] = display[10];

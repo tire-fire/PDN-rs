@@ -10,7 +10,15 @@ const FONT: usize = SYMBOL + 5 * 128;
 const GLYPH: usize = 61;
 const EXTRA: usize = FONT + 2 * 95 * GLYPH;
 const TILES: usize = EXTRA + 13 * FRAME;
-static ART: &[u8; TILES + 18 * 48] = include_bytes!("art.bin");
+const METRICS: usize = TILES + 18 * 48;
+const CURVE: usize = METRICS + 190;
+static ART: &[u8; CURVE + 256] = include_bytes!("art.bin");
+
+pub(super) fn transmit(age: u32) -> [u8; 3] {
+    // C++ uses an eight-bit progress counter, incremented by two every 10 ms.
+    let step = (age / 10) as u8;
+    [ART[CURVE + usize::from(step.wrapping_mul(2))], 0, 0]
+}
 
 impl Ui {
     fn tile(&mut self, index: usize, x: usize, baseline: usize) {
@@ -28,11 +36,22 @@ impl Ui {
 
     fn name(&mut self, y: usize, name: &[u8]) {
         let name = super::label(name);
-        let width: usize = name
-            .iter()
-            .filter(|&&c| (32..=126).contains(&c))
-            .map(|&c| ART[FONT + usize::from(c - 32) * GLYPH] as usize)
-            .sum();
+        // U8g2 balances the first bearing and uses the final ink width.
+        let mut width = 0;
+        for (i, &c) in name.iter().enumerate() {
+            if !(32..=126).contains(&c) {
+                continue;
+            }
+            let k = usize::from(c - 32);
+            if i == 0 {
+                width += usize::from(ART[METRICS + k * 2]);
+            }
+            width += usize::from(if i + 1 == name.len() {
+                ART[METRICS + k * 2 + 1]
+            } else {
+                ART[FONT + k * GLYPH]
+            });
+        }
         self.overlay(128usize.saturating_sub(width) / 2, y, false, name);
     }
 

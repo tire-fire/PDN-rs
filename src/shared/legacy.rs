@@ -3,6 +3,7 @@
 use super::journal::{checksum, Error, Flash};
 
 const PAGE: u32 = 4096;
+pub const RECEIPTS: u32 = 5 * PAGE;
 const ITEM: usize = 32;
 const MAX: usize = 256;
 
@@ -79,7 +80,7 @@ pub struct Queue {
 pub struct Pending {
     pub body: [u8; MAX + 16],
     pub len: usize,
-    receipt: [u8; 8],
+    receipt: [u8; 40],
 }
 
 impl Queue {
@@ -134,10 +135,16 @@ impl Queue {
         body[12..12 + json.len()].copy_from_slice(json);
         let len = json.len() + 14;
         body[len - 2..len].copy_from_slice(b"]}");
-        let hash = checksum(json);
-        let mut receipt = [0; 8];
-        receipt[..4].copy_from_slice(&hash.to_le_bytes());
-        receipt[4..].copy_from_slice(&(!hash).to_le_bytes());
+        let id = json[br#"{"match_id":""#.len()..]
+            .split(|&b| b == b'"')
+            .next()
+            .ok_or(Error::Corrupt)?;
+        if id.is_empty() || id.len() > 36 {
+            return Err(Error::Corrupt);
+        }
+        let mut receipt = [0; 40];
+        receipt[..id.len()].copy_from_slice(id);
+        receipt[36..].copy_from_slice(&checksum(json).to_le_bytes());
         Ok(Pending { body, len, receipt })
     }
 
@@ -150,16 +157,16 @@ impl Queue {
         accepted: bool,
     ) -> Result<bool, Error> {
         let mut blank = None;
-        let mut block = [0; 256];
-        for off in (0..PAGE).step_by(256) {
+        let mut block = [0; 320];
+        for off in (0..RECEIPTS).step_by(320) {
             aux.read(off, &mut block)?;
-            for (i, slot) in block.chunks_exact(8).enumerate() {
+            for (i, slot) in block.chunks_exact(40).enumerate() {
                 if slot == row.receipt {
                     self.index += 1;
                     return Ok(true);
                 }
-                if slot == [255; 8] && blank.is_none() {
-                    blank = Some(off + i as u32 * 8);
+                if slot == [255; 40] && blank.is_none() {
+                    blank = Some(off + i as u32 * 40);
                 }
             }
         }

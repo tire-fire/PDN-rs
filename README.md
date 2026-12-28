@@ -24,6 +24,17 @@ New peers advertise draw receipt support in the high bit of the unused boost fie
 
 Based on Alleycat Asset Acquisitions PDN firmware, comms-rewrite at 4f33f50c6860f208dd2b77ea6cc5111749b1a08a. See LICENSE for AGPL terms.
 
+### Selecting the ring protocol
+
+The board defaults to the cable roster and numbered proposals used by
+[comms-rewrite at 2b61a7d](https://github.com/alleycatassetacquisitions/pdn/commit/2b61a7d0b8e7c1494990533e96c4f177900efbb7).
+For rings with the original 4f33f50 firmware build the board with
+`--features legacy-roster`. Use one protocol throughout a ring. There is no
+automatic negotiation between the two C++ generations. Host nodes default to
+the original protocol for the existing mixed simulations. Call
+`use_cable_roster()` before handling frames and transmit both `jack_frames()`
+outputs separately to exercise the current protocol.
+
 ## Regression suite
 
 Run `cargo test --locked --release` for Rust unit and integration tests. Run `bash bench/run.sh` on Linux with Bash, Python 3, Rust 1.85 and GCC/G++ with C++17 for the cross-language campaign. Use a path without spaces. The bench links the Rust crate and board sources directly. The vendored C++ subset under bench/cli-src/reference is the locally patched comparison fixture, derived from the revision above.
@@ -55,6 +66,38 @@ In a Rust shootout, equal effective times use the same winner as two silent play
 (the higher sorted MAC). The head aborts a missing result after 20 seconds. Members time out after 25 seconds without progression.
 Ordinary duel ties keep their previous behavior.
 
+### Upgrading an original eight MiB PDN
+
+The exact six-entry C++ partition table, the previous seven-entry Rust table
+and the eight-entry table in `board/partitions.csv` share the same OTA slots.
+The app can use the reserved tail without rewriting the partition table. The
+96 KiB journal starts at 0x7E1000. The 28 KiB auxiliary area at 0x7F9000 holds
+512 migration receipts and two rotating sectors of diagnostic records. Confirm
+the tail is available before an app-only deployment. Other layouts need an
+explicit valid pdnlog partition for online play and do not get this fallback.
+
+The board reads the original unencrypted NVS `matches` namespace without
+writing to it. Online builds replay the original JSON with its existing match
+and player IDs during startup, PIN entry and sleep. A successful HTTP 2xx
+response commits a receipt keyed by the match ID and content checksum.
+Interrupted acknowledgments can repeat a PUT. The server must deduplicate by
+match ID. Rolling back to C++ also exposes its original queue again. Preserve
+NVS and inspect serial diagnostics if a source record fails validation.
+Session scores and reaction statistics start together at registration. The
+journal still retains outstanding Rust matches for the original owner.
+
+Send `CRASHLOG` followed by a newline over USB Serial/JTAG to inspect the
+last ten numbered reset reports and their delivery status. Reports survive
+reboots. Online builds retry pending reports when the radio is available
+during PIN entry or sleep.
+
+Before deployment use spare boards to check an app-only upgrade with pending
+matches, reset between PUT and acknowledgment, compare IDs on the server,
+and verify USB output after two offline faults. Test three- and four-device
+rings with a C++ member and a C++ head separately, including a cable pull.
+The host tests cover the current wire format with Rust nodes. The mixed
+campaign uses the older patched C++ fixture.
+
 ## Display artwork and framebuffer checks
 
 The board includes `src/app/ui/art.bin` directly. The pack contains SSD1306 page
@@ -76,11 +119,13 @@ against a U8g2 RAM buffer, checks the binary pack, then runs the Rust comparison
 Pass `--update` to regenerate only the pack. Run the check again after updating.
 Normal Rust builds and tests require no U8g2 checkout.
 
-The comparison covers startup, sleep, wake, idle pages, supporter feedback,
-countdown, draw, result clearing, victory and loss cards, and the visible,
-blank and inverted symbol screens. It checks complete logical frames. It excludes
-random loading patterns, registration, shootout text screens, physical display
-orientation and transfer timing.
+The comparison covers 228 full logical frames, including PIN entry, role
+selection, demo, failure and welcome screens, shootout prompts and names,
+startup, sleep, wake, idle, supporter feedback, countdown, draw, results
+and FDN submission and acceptance. Separate timed tests cover loading
+motion, wake pulses, transmit light and symbol acceptance. Random loading
+patterns, physical orientation and transfer timing need hardware checks.
 
-The reference uses TenFatGuys and TenThinnerGuys by Geoff, and Open Iconic
-by Waybury under the [SIL Open Font License](bench/artwork/FONT-LICENSE).
+The reference uses TenFatGuys, TenThinnerGuys and TwelveDings by Geoff,
+Open Iconic by Waybury and GNU Unifont by Roman Czyborra, Paul Hardy and
+contributors under the [SIL Open Font License](bench/artwork/FONT-LICENSE).

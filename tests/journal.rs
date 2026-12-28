@@ -331,7 +331,7 @@ fn original_and_extended_partitions_reserve_only_the_known_tail() {
     }
     assert!(!supported(0x800000, 9, |_, _| true));
     assert_eq!(AUX - START, SIZE);
-    assert!(END - AUX >= 3 * 4096);
+    assert_eq!(END - AUX, pdn_link::shared::legacy::RECEIPTS + 2 * 4096);
 }
 
 #[test]

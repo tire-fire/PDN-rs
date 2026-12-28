@@ -122,7 +122,11 @@ def pack(exe):
             for y in range(2):
                 assert not any(screen[y*128+24:(y+1)*128])
                 extra += screen[128*y:128*y+24]
-    return backgrounds + frame(0, 99) + icons + glyphs + extra
+    metrics = sp.check_output([exe, "metrics"])
+    curve = (CORE / "utils/easing-curves.hpp").read_text()
+    levels = bytes(map(int, re.findall(r"\d+", section(curve, "EASE_IN_OUT_CURVE[256]", "};").split("{")[1])))
+    assert len(metrics) == 190 and len(levels) == 256
+    return backgrounds + frame(0, 99) + icons + glyphs + extra + metrics + levels
 
 
 if __name__ == "__main__":

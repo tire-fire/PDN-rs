@@ -373,9 +373,11 @@ fn upload_breathes_and_symbol_success_stops_on_refresh() {
     let mut n = device();
     n.game.state = 20;
     let a = c.view(&n, 1, 0);
-    let b = c.view(&n, 1, 1000);
+    let b = c.view(&n, 1, 470);
     assert_ne!(screen(a), screen(b));
-    assert_ne!(ui.cues(0, a).display[12], ui.cues(1000, b).display[12]);
+    assert_eq!(ui.cues(0, a).display[12], [0; 3]);
+    assert_eq!(ui.cues(470, b).display[12], [255, 0, 0]);
+    assert_eq!(ui.cues(1280, a).display[12], [0; 3]);
     n.game.state = 8;
     n.game.hub(0, None, true);
     n.game.symbol(0, SymbolEvent::Success);

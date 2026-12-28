@@ -31,6 +31,12 @@ The registration GET includes the four-digit PIN in the URL path. HTTPS protects
 
 Online firmware can POST reset reports to `/device-logs` before anyone signs in. Reports include the device MAC, reset reason, uptime, version and optional fault metadata such as the program counter, cause and task name. Restrict read access to incident responders and delete identifiable reports when the investigation ends. The service operator must enforce access and retention.
 
+The original eight MiB layout reserves the tail for journal and recovery
+data. Treat that range and the original NVS queue as persistent player
+data. The USB Serial/JTAG CRASHLOG command exposes the last ten fault
+summaries to anyone with physical access, including task names and fault
+addresses. Include both storage areas in device retirement procedures.
+
 ## CI and release
 
 Treat PR contents and bench fixtures as untrusted build inputs. PR jobs have read-only repository permissions and no deployment credentials. Firmware jobs use the commit time, lint, link and size two configurations (`.github/workflows/pr-checks.yml:3`, `.github/workflows/pr-checks.yml:52`). They do not sign, flash or test provisioned boards. For release use an isolated build with a strictly increasing UTC `SOURCE_DATE_EPOCH` (`board/build.rs:13`). Keep private signing material outside the source tree and PR jobs. Verify the actual target partition layout, update path and rollback on hardware before distribution.

@@ -216,7 +216,11 @@ pub enum Window<'a, 'd> {
 }
 fn address(start: u32, end: u32, off: u32, len: usize) -> Result<u32, Error> {
     let pos = start.checked_add(off).ok_or(Error::Range)?;
-    if pos % 4 != 0 || len % 4 != 0 || pos > end || len > (end - pos) as usize {
+    if !pos.is_multiple_of(4)
+        || !len.is_multiple_of(4)
+        || pos > end
+        || len > (end - pos) as usize
+    {
         return Err(Error::Range);
     }
     Ok(pos)
@@ -231,8 +235,8 @@ impl Flash for Window<'_, '_> {
                 for chunk in b.chunks_mut(256) {
                     f.read(pos, &mut words[..chunk.len() / 4])
                         .map_err(|_| Error::Io)?;
-                    for (dst, w) in chunk.chunks_exact_mut(4).zip(words) {
-                        dst.copy_from_slice(&w.to_le_bytes());
+                    for (dst, w) in chunk.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+                        *dst = w.to_le_bytes();
                     }
                     pos += chunk.len() as u32;
                 }
@@ -247,8 +251,8 @@ impl Flash for Window<'_, '_> {
                 let mut pos = address(*start, *end, off, b.len())?;
                 let mut words = [0; 64];
                 for chunk in b.chunks(256) {
-                    for (src, w) in chunk.chunks_exact(4).zip(&mut words) {
-                        *w = u32::from_le_bytes(src.try_into().unwrap());
+                    for (src, w) in chunk.as_chunks::<4>().0.iter().zip(&mut words) {
+                        *w = u32::from_le_bytes(*src);
                     }
                     // SAFETY: verified layout and bounds exclude both app slots and NVS.
                     unsafe { f.write(pos, &words[..chunk.len() / 4]) }.map_err(|_| Error::Io)?;
