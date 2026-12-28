@@ -97,7 +97,11 @@ fn fdn_display_timing_and_secondary_submission() {
             },
         );
         let v = c.view(&n, 9001, t);
-        if ui.cues(t, v).motor != 0 {
+        let cues = ui.cues(t, v);
+        if t == 100 {
+            assert_eq!(cues.grip, [[0; 3]; 6]);
+        }
+        if cues.motor != 0 {
             motor.push(t);
         }
         if let Some(frame) = ui.render(v) {

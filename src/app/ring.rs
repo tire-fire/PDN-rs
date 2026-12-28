@@ -179,25 +179,15 @@ impl Ring {
                 return None;
             }
             (5, 0) => game.abort(now),
-            (3, 13) if self.apply_report(sender, body, game, head) => {}
+            (3, 13) if body[..6] == self.members[sender as usize] => {
+                let loser = self.rank(body[6..12].try_into().ok()?)?;
+                if !game.tournament.accept_report(body[12], sender, loser, head) {
+                    return None;
+                }
+            }
             _ => return None,
         }
         (head || *seq != 0).then_some([12, *cmd, *seq])
-    }
-    fn apply_report(
-        &self,
-        sender: u8,
-        body: &[u8],
-        game: &mut Game,
-        head: bool,
-    ) -> bool {
-        if body.len() != 13 || body[..6] != self.members[sender as usize] {
-            return false;
-        }
-        let Some(loser) = self.rank(body[6..12].try_into().unwrap()) else {
-            return false;
-        };
-        game.tournament.accept_report(body[12], sender, loser, head)
     }
     pub fn receive(
         &mut self,

@@ -60,7 +60,7 @@ pub struct Game {
     pub(crate) armed: bool,
     pub(crate) confirmed: bool,
     pub support_result: Option<bool>,
-    support_result_at: Option<u32>,
+    support_since: Option<u32>,
 }
 impl Game {
     pub fn new(hunter: bool) -> Self {
@@ -94,7 +94,7 @@ impl Game {
             armed: false,
             confirmed: false,
             support_result: None,
-            support_result_at: None,
+            support_since: None,
         }
     }
     fn enter(&mut self, state: u8, now: u32) {
@@ -278,16 +278,14 @@ impl Game {
                 }
             }
             21 if !connected => self.enter(8, now),
-            21 if self.support_result.is_some() => {
-                if now.wrapping_sub(*self.support_result_at.get_or_insert(now)) > 8000 {
-                    self.support_result = None;
-                    self.support_result_at = None;
-                    self.confirmed = false;
+            21 if self.armed || self.support_result.is_some() => {
+                let age = now.wrapping_sub(*self.support_since.get_or_insert(now));
+                if age > 8000 {
+                    self.reset_support();
+                } else if self.armed && !self.confirmed && presses > 0 {
+                    out.supporter_confirm = true;
+                    self.confirmed = true;
                 }
-            }
-            21 if self.armed && !self.confirmed && presses > 0 => {
-                out.supporter_confirm = true;
-                self.confirmed = true;
             }
             27 if elapsed > 2000 => {
                 self.tournament = Tournament::default();
@@ -335,10 +333,13 @@ impl Game {
             _ => {}
         }
     }
+    pub(crate) fn active_support(&self, press: bool) -> Option<bool> {
+        (self.state == 21 && self.armed && self.confirmed).then_some(press)
+    }
     pub(crate) fn reset_support(&mut self) {
         self.armed = false;
         self.support_result = None;
-        self.support_result_at = None;
+        self.support_since = None;
         self.confirmed = false;
     }
     pub fn support_event(&mut self, event: SupportEvent) {
@@ -350,12 +351,12 @@ impl Game {
             SupportEvent::Countdown => {
                 self.confirmed = false;
                 self.support_result = None;
-                self.support_result_at = None;
+                self.support_since = None;
             }
             SupportEvent::Win | SupportEvent::Loss => {
                 let won = matches!(event, SupportEvent::Win);
                 if self.support_result != Some(won) {
-                    self.support_result_at = None;
+                    self.support_since = None;
                 }
                 self.support_result = Some(won);
             }

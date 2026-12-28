@@ -252,7 +252,7 @@ fn pixel(v: View, age: u32, i: usize, right: bool) -> Rgb {
     let role = palette(v.hunter, i);
     match v.state {
         6 => [0; 3],
-        28 if v.blink => [0; 3],
+        28 if v.loading || v.blink => [0; 3],
         28 => [24; 3],
         8 if v.hunter => {
             let k = (i + (t / 30) as usize) % 9;

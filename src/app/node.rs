@@ -591,10 +591,7 @@ impl Node {
             now,
             self.me,
             self.game.state,
-            (
-                effects.supporter_confirm,
-                self.game.state == 21 && self.game.armed && self.game.confirmed,
-            ),
+            self.game.active_support(effects.supporter_confirm),
             &mut send,
         );
         effects

@@ -202,26 +202,14 @@ fn main() -> ! {
         tx.complete(now, &mut node);
         let result = http.consume(&mut reg);
         if !playing && (!online || reg.phase == Phase::Ready) {
-            let owner = if let Some(player) = reg.player {
-                node = Node::new(
-                    mac.as_bytes().try_into().unwrap(),
-                    Profile {
-                        number,
-                        hunter: player.hunter,
-                    },
-                );
-                rng.read(&mut seeds);
-                node.seed_sequences(seeds);
-                node.ring.set_name(&player.name);
-                node.symbol = pdn_link::server::symbol(player.id);
-                node.wire_id = player.legacy_id();
-                node.wire_profile = Some(player.wire_profile());
-                player.id
-            } else {
-                let mut owner = [0; 16];
-                owner[..2].copy_from_slice(&number.to_le_bytes());
-                owner
-            };
+            let owner = reg.player.map_or_else(
+                || {
+                    let mut id = [0; 16];
+                    id[..2].copy_from_slice(&number.to_le_bytes());
+                    id
+                },
+                |player| player.id,
+            );
             log = match store
                 .as_mut()
                 .and_then(|s| s.log())
@@ -235,6 +223,21 @@ fn main() -> ! {
                 }
                 Err(_) => None,
             };
+            if let Some(player) = reg.player {
+                node = Node::new(
+                    mac.as_bytes().try_into().unwrap(),
+                    Profile {
+                        number,
+                        hunter: player.hunter,
+                    },
+                );
+                rng.read(&mut seeds);
+                node.seed_sequences(seeds);
+                node.ring.set_name(&player.name);
+                node.symbol = pdn_link::server::symbol(player.id);
+                node.wire_id = player.legacy_id();
+                node.wire_profile = Some(player.wire_profile());
+            }
             if let Some(j) = &log {
                 node.game.wins = j.stats.wins;
                 node.game.losses = j.stats.losses;
@@ -331,17 +334,26 @@ fn main() -> ! {
                 r.tick(now)
             }
             if radio_ready && tx.idle() {
-                if let (Some(src), Some(mut flash)) =
-                    (&mut seed, store.as_mut().and_then(|s| s.running()))
-                {
+                if let Some(src) = &mut seed {
                     let mut packet = [0; FRAME];
-                    let n = src.next(now, &mut flash, &mut packet).unwrap_or(0);
-                    if n == 0 {
-                        seed = None;
-                        reg.reset(now);
-                        firmware = make_receiver();
-                    } else {
-                        let _ = tx.send(now, [255; 6], &packet[..n]);
+                    let next = store
+                        .as_mut()
+                        .and_then(|s| s.running())
+                        .ok_or(Error::Io)
+                        .and_then(|mut f| src.next(now, &mut f, &mut packet));
+                    match next {
+                        Ok(0) => {
+                            seed = None;
+                            reg.reset(now);
+                            firmware = make_receiver();
+                        }
+                        Ok(n) => {
+                            let _ = tx.send(now, [255; 6], &packet[..n]);
+                        }
+                        Err(_) => {
+                            seed = None;
+                            reg.phase = Phase::RelayUnavailable;
+                        }
                     }
                 }
             }
