@@ -130,7 +130,7 @@ struct Sim {
     q: Vec<(usize, Frame)>,
     t: u32,
     blackout: bool,
-    rev:bool,
+    rev: bool,
     offline: bool,
     duplicate: bool,
     drop: usize,
@@ -165,7 +165,10 @@ impl Sim {
                 }
             }
         }
-        if self.rev && self.q.len()>1 {println!("REVERSED {}",self.q.len());self.q.reverse();}
+        if self.rev && self.q.len() > 1 {
+            println!("REVERSED {}", self.q.len());
+            self.q.reverse();
+        }
         for (src, f) in self.q.drain(..) {
             for (i, d) in self.d.iter_mut().enumerate() {
                 if src != i && (f.to == mac(i) || f.to == [255; 6]) {
@@ -245,7 +248,7 @@ impl Sim {
                 .ok_or("use a multiple of 5 up to 3600000 ms")
         };
         match w.as_slice() {
-            ["reverse",v]=>self.rev=*v=="on",
+            ["reverse", v] => self.rev = *v == "on",
             [] => (),
             ["help"] => println!("{HELP}"),
             ["quit" | "q" | "exit"] => return Ok(false),

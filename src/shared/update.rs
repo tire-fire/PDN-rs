@@ -15,8 +15,7 @@ struct Image {
 }
 impl Image {
     fn new(id: [u8; 32], length: u32) -> Result<Self> {
-        if length < 2 * BLOCK
-            || length > SLOT
+        if !(2 * BLOCK..=SLOT).contains(&length)
             || length % BLOCK != 0
             || id == [0; 32]
             || id == [255; 32]

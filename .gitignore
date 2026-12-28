@@ -8,3 +8,4 @@ __pycache__/
 /bench/field3/network/campaign/
 /bench/field3/network/baseline/
 /bench/field3/network/outages/
+/compile_commands.json

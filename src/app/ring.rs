@@ -98,9 +98,9 @@ impl Ring {
         // Distinct cadences break persistent collisions after simultaneous presses.
         let period = 1000 + (u32::from(self.me[5]) * 137 % 512);
         if !pressed
-            && !self
+            && self
                 .confirm_at
-                .is_some_and(|t| now.wrapping_sub(t) > period)
+                .is_none_or(|t| now.wrapping_sub(t) <= period)
         {
             return None;
         }

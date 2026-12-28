@@ -29,3 +29,11 @@ Based on Alleycat Asset Acquisitions PDN firmware, comms-rewrite at 4f33f50c6860
 Run `cargo test --locked --release` for Rust unit and integration tests. Run `bash bench/run.sh` on Linux with Bash, Python 3, Rust 1.85 and GCC/G++ with C++17 for the cross-language campaign. Use a path without spaces. The bench links the Rust crate and board sources directly. The vendored C++ subset under bench/cli-src/reference is the locally patched comparison fixture, derived from the revision above.
 
 The suite regenerates 400 seeded cases and 88 stress cases for four layouts, plus 90 component cases. Eight extra one-way outage cases run in each layout. The runner fails on new regressions. The 13 known C++ component failures are listed individually in bench/known-failures.csv. Check the generated results.csv files for the actual outcomes and the network directories for gzip traces. A host pass does not prove board behavior.
+
+## Pull request checks
+
+Every pull request runs the locked release tests, native CLI build, Rust 1.85.0 formatting and Clippy, all 578 scenarios and the additional 32 outage runs. The simulator compares the known C++ failures against the checked-in list. Two separate ESP32-S3 jobs run Clippy and link the default and all-features release configurations. The toolchain installer verifies the SHA-256 of each archive. Builds use no deployment credentials.
+
+For Rust, run `cargo fmt --all --check`, `cargo fmt --manifest-path board/Cargo.toml --all --check`, `git ls-files -z 'bench/*.rs' | xargs -0 -r rustfmt --edition 2021 --check` and `cargo clippy --locked --all-targets -- -D warnings`. Run board Clippy from the board directory with the Xtensa toolchain.
+
+For C++, run `bash bench/run.sh` before `bash scripts/check-cpp.sh origin/main` with Clang 18. This uses the original PDN diff checker, formatting and tidy rules. The initial C++ fixture and simulator import at f335202 is the legacy baseline for the first PR. Subsequent edits are checked against the PR base. The native compile database covers the simulator translation units. Header-only files without a matching translation unit receive the original checker's format and source checks.

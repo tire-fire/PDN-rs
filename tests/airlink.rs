@@ -15,16 +15,18 @@ mod airlink;
 fn millis() -> u32 {
     10
 }
+#[derive(Debug)]
+pub struct MockError;
 pub mod wifi {
     pub enum PowerSaveMode {
         None,
     }
     pub struct WifiController<'a>(pub &'a std::cell::Cell<u8>);
     impl WifiController<'_> {
-        pub fn set_power_saving(&mut self, _: PowerSaveMode) -> Result<(), ()> {
+        pub fn set_power_saving(&mut self, _: PowerSaveMode) -> Result<(), crate::MockError> {
             Ok(())
         }
-        pub fn channel(&self) -> Result<(u8, ()), ()> {
+        pub fn channel(&self) -> Result<(u8, ()), crate::MockError> {
             Ok((self.0.get(), ()))
         }
     }
@@ -47,25 +49,25 @@ pub mod esp_now {
     #[derive(Default)]
     pub struct EspNowManager(RefCell<Vec<PeerInfo>>);
     impl EspNowManager {
-        pub fn set_channel(&self, c: u8) -> Result<(), ()> {
+        pub fn set_channel(&self, c: u8) -> Result<(), crate::MockError> {
             assert_eq!(c, 6);
             Ok(())
         }
         pub fn peer_exists(&self, m: &Mac) -> bool {
             self.0.borrow().iter().any(|p| p.peer_address == *m)
         }
-        pub fn peer_count(&self) -> Result<Count, ()> {
+        pub fn peer_count(&self) -> Result<Count, crate::MockError> {
             Ok(Count {
                 total_count: self.0.borrow().len() as i32,
             })
         }
-        pub fn fetch_peer(&self, _: bool) -> Result<PeerInfo, ()> {
+        pub fn fetch_peer(&self, _: bool) -> Result<PeerInfo, crate::MockError> {
             let m = self
                 .0
                 .borrow()
                 .iter()
                 .find(|p| p.peer_address != [255; 6])
-                .ok_or(())?
+                .ok_or(MockError)?
                 .peer_address;
             Ok(PeerInfo {
                 interface: EspNowWifiInterface::Station,
@@ -75,14 +77,14 @@ pub mod esp_now {
                 encrypt: false,
             })
         }
-        pub fn add_peer(&self, p: PeerInfo) -> Result<(), ()> {
+        pub fn add_peer(&self, p: PeerInfo) -> Result<(), crate::MockError> {
             assert_eq!(p.channel, Some(6));
             assert!(!p.encrypt);
             assert!(self.0.borrow().len() < 20);
             self.0.borrow_mut().push(p);
             Ok(())
         }
-        pub fn remove_peer(&self, m: &Mac) -> Result<(), ()> {
+        pub fn remove_peer(&self, m: &Mac) -> Result<(), crate::MockError> {
             assert_ne!(*m, [255; 6]);
             self.0.borrow_mut().retain(|p| p.peer_address != *m);
             Ok(())
@@ -90,7 +92,7 @@ pub mod esp_now {
     }
     pub struct EspNowSender(pub Rc<Cell<bool>>);
     impl EspNowSender {
-        pub async fn send_async(&mut self, _: &Mac, _: &[u8]) -> Result<(), ()> {
+        pub async fn send_async(&mut self, _: &Mac, _: &[u8]) -> Result<(), crate::MockError> {
             poll_fn(|_| {
                 if self.0.get() {
                     Poll::Ready(Ok(()))

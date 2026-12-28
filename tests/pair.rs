@@ -159,7 +159,10 @@ fn aborts() {
 }
 #[test]
 fn draw_receipt_keeps_the_match_id_and_role() {
-    let profile = Profile { hunter: false, number: 1234 };
+    let profile = Profile {
+        hunter: false,
+        number: 1234,
+    };
     let key = id([42; 16]);
     let receipt = Frame::command(A, profile, key, 11, None, 7);
     assert!(matches!(Message::parse(receipt.data()),
