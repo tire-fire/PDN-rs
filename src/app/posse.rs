@@ -418,6 +418,19 @@ mod regression {
         assert_eq!(g.active_support(false), None);
     }
     #[test]
+    fn draw_without_outcome_expires_the_lock() {
+        let mut g = Game::new(false);
+        g.state = 21;
+        g.support_event(SupportEvent::Countdown);
+        g.step(0, true, 1, None);
+        g.support_event(SupportEvent::Draw);
+        g.step(6003, true, 0, None);
+        assert!(g.confirmed);
+        assert_eq!(g.active_support(false), None);
+        g.step(14004, true, 0, None);
+        assert!(!g.confirmed);
+    }
+    #[test]
     fn supporter_outcome_expires_and_clears_lock() {
         let mut g = Game::new(false);
         g.state = 21;

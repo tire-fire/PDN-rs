@@ -278,7 +278,7 @@ impl Game {
                 }
             }
             21 if !connected => self.enter(8, now),
-            21 if self.armed || self.support_result.is_some() => {
+            21 if self.armed || self.confirmed || self.support_result.is_some() => {
                 let age = now.wrapping_sub(*self.support_since.get_or_insert(now));
                 if age > 8000 {
                     self.reset_support();
@@ -360,6 +360,7 @@ impl Game {
                 }
                 self.support_result = Some(won);
             }
+            SupportEvent::Draw if self.support_result.is_none() => self.support_since = None,
             SupportEvent::Draw => {}
         }
     }
