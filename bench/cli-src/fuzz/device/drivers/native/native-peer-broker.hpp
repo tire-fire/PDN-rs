@@ -27,14 +27,27 @@ struct PeerPacket {
  */
 class NativePeerBroker {
 public:
-    void reverseBatch(){ std::vector<PeerPacket> v; while(!pendingPackets_.empty()){v.push_back(pendingPackets_.front());pendingPackets_.pop();} if(v.size()>1) std::cout<<"REVERSED "<<v.size()<<"\n"; for(auto it=v.rbegin();it!=v.rend();++it)pendingPackets_.push(*it);}
+    /** Reverse queued packets for the reorder scenario. */
+    void reverseBatch() {
+        std::vector<PeerPacket> v;
+        while (!pendingPackets.empty()) {
+            v.push_back(pendingPackets.front());
+            pendingPackets.pop();
+        }
+        if (v.size() > 1) std::cout << "REVERSED " << v.size() << "\n";
+        for (std::vector<PeerPacket>::reverse_iterator it = v.rbegin(); it != v.rend(); ++it)
+            pendingPackets.push(*it);
+    }
+    /** Return the process-wide simulated radio broker. */
     static NativePeerBroker& getInstance() {
         static NativePeerBroker instance;
         return instance;
     }
 
     // Prevent copying
+    /** Prevent copies of the shared broker. */
     NativePeerBroker(const NativePeerBroker&) = delete;
+    /** Prevent replacing the shared broker. */
     NativePeerBroker& operator=(const NativePeerBroker&) = delete;
 
     /**
@@ -42,10 +55,10 @@ public:
      * Called when a NativePeerCommsDriver is initialized.
      */
     void registerPeer(NativePeerCommsDriver* peer, const uint8_t* macAddress) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<std::mutex> lock(mutex);
         std::array<uint8_t, 6> mac;
         std::memcpy(mac.data(), macAddress, 6);
-        peers_[mac] = peer;
+        peers[mac] = peer;
     }
 
     /**
@@ -53,28 +66,28 @@ public:
      * Called when a NativePeerCommsDriver is destroyed.
      */
     void unregisterPeer(const uint8_t* macAddress) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<std::mutex> lock(mutex);
         std::array<uint8_t, 6> mac;
         std::memcpy(mac.data(), macAddress, 6);
-        peers_.erase(mac);
+        peers.erase(mac);
     }
 
     /**
      * Queue a packet for delivery.
      * If dstMac is the broadcast address, packet is delivered to all peers except sender.
      */
-    void sendPacket(const uint8_t* srcMac, const uint8_t* dstMac, 
-                    PktType packetType, const uint8_t* data, size_t length) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        
+    void sendPacket(const uint8_t* srcMac, const uint8_t* dstMac, PktType packetType,
+                    const uint8_t* data, size_t length) {
+        std::lock_guard<std::mutex> lock(mutex);
+
         PeerPacket packet;
         std::memcpy(packet.srcMac.data(), srcMac, 6);
         std::memcpy(packet.dstMac.data(), dstMac, 6);
         packet.packetType = packetType;
         packet.data.assign(data, data + length);
         packet.isBroadcast = isBroadcastAddress(dstMac);
-        
-        pendingPackets_.push(packet);
+
+        pendingPackets.push(packet);
     }
 
     /**
@@ -86,52 +99,47 @@ public:
     /**
      * Get the global broadcast address.
      */
-    const uint8_t* getBroadcastAddress() const {
-        return broadcastAddress_;
-    }
+    const uint8_t* getBroadcastAddress() const { return broadcastAddress; }
 
     /**
      * Generate a unique MAC address for a new device.
      */
     void generateUniqueMac(uint8_t* macOut) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<std::mutex> lock(mutex);
         // Generate locally administered unicast MAC
-        macOut[0] = 0x02; // Locally administered bit set
+        macOut[0] = 0x02;  // Locally administered bit set
         macOut[1] = 0x00;
         macOut[2] = 0x00;
         macOut[3] = 0x00;
-        macOut[4] = (nextMacId_ >> 8) & 0xFF;
-        macOut[5] = nextMacId_ & 0xFF;
-        nextMacId_++;
+        macOut[4] = (nextMacId >> 8) & 0xFF;
+        macOut[5] = nextMacId & 0xFF;
+        nextMacId++;
     }
 
     /**
      * Get count of registered peers.
      */
-    size_t getPeerCount() const {
-        return peers_.size();
-    }
-    
+    size_t getPeerCount() const { return peers.size(); }
+
     /**
      * Get count of pending packets waiting to be delivered.
      */
-    size_t getPendingPacketCount() const {
-        return pendingPackets_.size();
-    }
-    
+    size_t getPendingPacketCount() const { return pendingPackets.size(); }
+
     /**
      * Check if a MAC address is registered.
      */
     bool isPeerRegistered(const uint8_t* macAddress) const {
         std::array<uint8_t, 6> mac;
         std::memcpy(mac.data(), macAddress, 6);
-        return peers_.find(mac) != peers_.end();
+        return peers.find(mac) != peers.end();
     }
 
 private:
-    NativePeerBroker() : nextMacId_(1) {
+    NativePeerBroker()
+        : nextMacId(1) {
         // Initialize broadcast address (all 0xFF)
-        std::memset(broadcastAddress_, 0xFF, 6);
+        std::memset(broadcastAddress, 0xFF, 6);
     }
 
     bool isBroadcastAddress(const uint8_t* mac) const {
@@ -145,9 +153,9 @@ private:
         return std::memcmp(a.data(), b, 6) == 0;
     }
 
-    std::map<std::array<uint8_t, 6>, NativePeerCommsDriver*> peers_;
-    std::queue<PeerPacket> pendingPackets_;
-    uint8_t broadcastAddress_[6];
-    uint16_t nextMacId_;
-    std::mutex mutex_;
+    std::map<std::array<uint8_t, 6>, NativePeerCommsDriver*> peers;
+    std::queue<PeerPacket> pendingPackets;
+    uint8_t broadcastAddress[6];
+    uint16_t nextMacId;
+    std::mutex mutex;
 };

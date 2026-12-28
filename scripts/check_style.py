@@ -32,7 +32,7 @@ import subprocess
 import sys
 
 COMPILEDB_HINT = "run bash bench/run.sh then python3 scripts/bench-commands.py"
-GLOBS = ("*.cpp", "*.hpp")
+GLOBS = ("*.cpp", "*.hpp", ":(exclude)bench/cli-src/reference/**")
 
 violations = []
 notices = []
@@ -488,6 +488,9 @@ def tidy_targets(files, db, search_dirs):
             continue
         stem = os.path.basename(path)[:-4] + ".cpp"
         including = [t for t in sorted(db) if includes_header(t, path, search_dirs)]
+        # The network driver includes these headers through cli-main.cpp.
+        if path.startswith(("bench/cli-src/fuzz/", "bench/cli-src/side/")) or path == "bench/field3/network/faults.hpp":
+            including.append("bench/field3/network/stress.cpp")
         same = [t for t in including if os.path.basename(t) == stem]
         chosen = same or including[:1]
         if chosen:

@@ -4,23 +4,24 @@
 #include <chrono>
 
 class NativeClockDriver : public PlatformClockDriverInterface {
-    public:
-    explicit NativeClockDriver(const std::string& name) : PlatformClockDriverInterface(name) {
-    }
+public:
+    /** Bind the driver name to the simulated clock. */
+    explicit NativeClockDriver(const std::string& name)
+        : PlatformClockDriverInterface(name) {}
 
+    /** Release the simulated clock. */
     ~NativeClockDriver() override = default;
 
-    int initialize() override {
-        return 0;
-    }
+    /** Report that the test clock is ready. */
+    int initialize() override { return 0; }
 
+    /** Leave time advancement to the scenario. */
     void exec() override {
         // No periodic execution needed for clock driver
     }
 
-    unsigned long milliseconds() override {
-        return benchTime;
-    }
+    /** Read the simulated time in milliseconds. */
+    unsigned long milliseconds() override { return benchTime; }
 
     /** Returns UTC milliseconds from std::chrono::system_clock (plus any synchronized offset). */
     int64_t unixMilliseconds() override {

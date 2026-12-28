@@ -23,26 +23,35 @@ struct PacketHistoryEntry {
 
 class NativePeerCommsDriver : public PeerCommsDriverInterface {
 public:
-    explicit NativePeerCommsDriver(const std::string& name) : PeerCommsDriverInterface(name) {
+    /** Assign a unique simulated peer address. */
+    explicit NativePeerCommsDriver(const std::string& name)
+        : PeerCommsDriverInterface(name) {
         // Get unique MAC from broker
-        NativePeerBroker::getInstance().generateUniqueMac(macAddress_);
+        NativePeerBroker::getInstance().generateUniqueMac(macAddress);
+#ifdef FIELD4
+        // Preserve the simulated peer address through a device restart.
+        if (rebootSuffix) macAddress[5] = rebootSuffix;
+#endif
     }
 
+    /** Remove this peer from the broker. */
     ~NativePeerCommsDriver() override {
-        NativePeerBroker::getInstance().unregisterPeer(macAddress_);
+        NativePeerBroker::getInstance().unregisterPeer(macAddress);
     }
 
+    /** Register the peer for delivery. */
     int initialize() override {
         // Register with the broker
-        NativePeerBroker::getInstance().registerPeer(this, macAddress_);
+        NativePeerBroker::getInstance().registerPeer(this, macAddress);
         return 0;
     }
 
+    /** Dispatch queued packets and delivery notifications. */
     void exec() override {
         std::queue<DeferredPacket> pending;
         {
-            std::lock_guard<std::mutex> lock(recvMutex_);
-            std::swap(pending, recvQueue_);
+            std::lock_guard<std::mutex> lock(recvMutex);
+            std::swap(pending, recvQueue);
         }
 
         while (!pending.empty()) {
@@ -57,8 +66,8 @@ public:
 
             auto it = packetHandlers.find(pkt.type);
             if (it != packetHandlers.end()) {
-                it->second.callback(pkt.srcMac, pkt.data.data(),
-                                    pkt.data.size(), it->second.context);
+                it->second.callback(pkt.srcMac, pkt.data.data(), pkt.data.size(),
+                                    it->second.context);
             }
             pending.pop();
         }
@@ -69,8 +78,7 @@ public:
             DeferredSendResult& r = sendResultQueue.front();
             auto it = sendStatusHandlers.find(r.type);
             if (it != sendStatusHandlers.end()) {
-                it->second.callback(r.dst, r.data.data(), r.data.size(), true,
-                                    it->second.context);
+                it->second.callback(r.dst, r.data.data(), r.data.size(), true, it->second.context);
             }
             sendResultQueue.pop();
         }
@@ -96,7 +104,8 @@ public:
     }
 
     /** Sends a packet over the simulated peer broker when enabled. */
-    int sendData(const uint8_t* dst, PktType packetType, const uint8_t* data, const size_t length) override {
+    int sendData(const uint8_t* dst, PktType packetType, const uint8_t* data,
+                 const size_t length) override {
         if (peerCommsState != PeerCommsState::ENABLED) {
             return -1;
         }
@@ -108,18 +117,22 @@ public:
         entry.packetType = packetType;
         entry.length = length;
         addToHistory(entry);
-        
+
 #ifdef FIELD4
-        if (faults::refuse(macAddress_) || blackout || drops>0) {
-            if (!blackout && drops>0) --drops;
+        if (faults::refuse(macAddress) || blackout || drops > 0) {
+            if (!blackout && drops > 0) --drops;
             ++faults::count.refused;
             return -1;
         }
 #else
-        if (blackout || drops>0){if(!blackout)--drops;return -1;}
+        if (blackout || drops > 0) {
+            if (!blackout) --drops;
+            return -1;
+        }
 #endif
-        if(dupFrames)NativePeerBroker::getInstance().sendPacket(macAddress_, dst, packetType, data, length);
-        NativePeerBroker::getInstance().sendPacket(macAddress_, dst, packetType, data, length);
+        if (dupFrames)
+            NativePeerBroker::getInstance().sendPacket(macAddress, dst, packetType, data, length);
+        NativePeerBroker::getInstance().sendPacket(macAddress, dst, packetType, data, length);
 
         // Report SEND_SUCCESS on the next exec() (never inline: that would
         // re-enter Resender::send mid-transmit). The sim's broker delivery is
@@ -134,6 +147,7 @@ public:
         return 0;
     }
 
+    /** Install a callback for a packet type. */
     void setPacketHandler(PktType packetType, PacketCallback callback, void* ctx) override {
         packetHandlers[packetType] = {callback, ctx};
     }
@@ -160,20 +174,20 @@ public:
     /** Whether any send result observer is still registered. */
     bool hasSendStatusHandlers() const { return !sendStatusHandlers.empty(); }
 
+    /** Return the shared broadcast address. */
     const uint8_t* getGlobalBroadcastAddress() override {
         return NativePeerBroker::getInstance().getBroadcastAddress();
     }
 
-    uint8_t* getMacAddress() override {
-        return macAddress_;
-    }
+    /** Return this device’s simulated address. */
+    uint8_t* getMacAddress() override { return macAddress; }
 
     /**
      * Called by the broker to deliver a packet to this peer.
      * Enqueues the packet for processing on the next exec() call.
      */
-    void receivePacket(const uint8_t* srcMac, PktType packetType, 
-                       const uint8_t* data, size_t length) {
+    void receivePacket(const uint8_t* srcMac, PktType packetType, const uint8_t* data,
+                       size_t length) {
         if (peerCommsState != PeerCommsState::ENABLED) {
             return;
         }
@@ -183,8 +197,8 @@ public:
         memcpy(pkt.srcMac, srcMac, 6);
         pkt.data.assign(data, data + length);
 
-        std::lock_guard<std::mutex> lock(recvMutex_);
-        recvQueue_.push(std::move(pkt));
+        std::lock_guard<std::mutex> lock(recvMutex);
+        recvQueue.push(std::move(pkt));
     }
 
     /**
@@ -192,9 +206,8 @@ public:
      */
     std::string getMacString() const {
         char buf[18];
-        snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X",
-                 macAddress_[0], macAddress_[1], macAddress_[2],
-                 macAddress_[3], macAddress_[4], macAddress_[5]);
+        snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X", macAddress[0], macAddress[1],
+                 macAddress[2], macAddress[3], macAddress[4], macAddress[5]);
         return std::string(buf);
     }
 
@@ -204,13 +217,11 @@ public:
     std::string getStateString() const {
         return peerCommsState == PeerCommsState::ENABLED ? "ENABLED" : "DISABLED";
     }
-    
+
     /**
      * Get packet history for CLI display.
      */
-    const std::deque<PacketHistoryEntry>& getPacketHistory() const {
-        return packetHistory_;
-    }
+    const std::deque<PacketHistoryEntry>& getPacketHistory() const { return packetHistory; }
 
 private:
     struct HandlerEntry {
@@ -239,24 +250,24 @@ private:
     std::map<PktType, HandlerEntry> packetHandlers;
     std::map<PktType, SendStatusEntry> sendStatusHandlers;
     std::queue<DeferredSendResult> sendResultQueue;
-    std::mutex recvMutex_;
-    std::queue<DeferredPacket> recvQueue_;
-    uint8_t macAddress_[6];
+    std::mutex recvMutex;
+    std::queue<DeferredPacket> recvQueue;
+    uint8_t macAddress[6];
     PeerCommsState peerCommsState = PeerCommsState::DISABLED;
-    std::deque<PacketHistoryEntry> packetHistory_;
+    std::deque<PacketHistoryEntry> packetHistory;
     static const size_t MAX_HISTORY = 5;
-    
+
     void addToHistory(const PacketHistoryEntry& entry) {
-        packetHistory_.push_back(entry);
-        while (packetHistory_.size() > MAX_HISTORY) {
-            packetHistory_.pop_front();
+        packetHistory.push_back(entry);
+        while (packetHistory.size() > MAX_HISTORY) {
+            packetHistory.pop_front();
         }
     }
-    
+
     static std::string macToString(const uint8_t* mac) {
         char buf[18];
-        snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X",
-                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3],
+                 mac[4], mac[5]);
         return std::string(buf);
     }
 };
@@ -265,21 +276,21 @@ private:
 inline void NativePeerBroker::deliverPackets() {
     // Copy pending packets and peer map while holding lock, then release
     // before delivering. This prevents deadlock when a packet handler
-    // tries to send a response packet (which would try to acquire mutex_).
+    // tries to send a response packet (which would try to acquire mutex).
     std::vector<PeerPacket> packetsToDeliver;
     std::map<std::array<uint8_t, 6>, NativePeerCommsDriver*> peersCopy;
-    
+
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        while (!pendingPackets_.empty()) {
-            packetsToDeliver.push_back(std::move(pendingPackets_.front()));
-            pendingPackets_.pop();
+        std::lock_guard<std::mutex> lock(mutex);
+        while (!pendingPackets.empty()) {
+            packetsToDeliver.push_back(std::move(pendingPackets.front()));
+            pendingPackets.pop();
         }
-        peersCopy = peers_;
+        peersCopy = peers;
     }
-    
+
 #ifdef FIELD4
-    faults::route(packetsToDeliver,peersCopy);
+    faults::route(packetsToDeliver, peersCopy);
     return;
 #endif
     // Now deliver packets without holding the lock
@@ -288,8 +299,8 @@ inline void NativePeerBroker::deliverPackets() {
             // Deliver to all peers except sender
             for (auto& [mac, peer] : peersCopy) {
                 if (!macEquals(mac, packet.srcMac.data())) {
-                    peer->receivePacket(packet.srcMac.data(), packet.packetType,
-                                       packet.data.data(), packet.data.size());
+                    peer->receivePacket(packet.srcMac.data(), packet.packetType, packet.data.data(),
+                                        packet.data.size());
                 }
             }
         } else {
@@ -297,7 +308,7 @@ inline void NativePeerBroker::deliverPackets() {
             auto it = peersCopy.find(packet.dstMac);
             if (it != peersCopy.end()) {
                 it->second->receivePacket(packet.srcMac.data(), packet.packetType,
-                                         packet.data.data(), packet.data.size());
+                                          packet.data.data(), packet.data.size());
             }
         }
     }

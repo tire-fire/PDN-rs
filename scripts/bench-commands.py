@@ -22,7 +22,7 @@ def add(path, includes, *defines):
 add(field / "power/power.cpp", [pdn, *common], "-DPERF_BUILD")
 add(field / "server/server.cpp", [cli, pdn, *common], "-DPERF_BUILD")
 add(cli / "test/game/native.cpp", [cli, pdn, *common], "-DPERF_BUILD")
-add(field / "network/stress.cpp", [field / "network", field / "network/build/overlay",
+add(field / "network/stress.cpp", [field / "network",
     cli / "fuzz", cli / "side", *common], "-DFIELD4")
 # run.sh removes the temporary IDF shims. Recreate its empty headers for clang-tidy.
 shim = field / "ota/build"
