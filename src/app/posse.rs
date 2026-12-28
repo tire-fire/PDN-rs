@@ -41,7 +41,6 @@ pub struct Posse {
     pub(crate) seq: [u8; 4],
     phase: u8,
     new_joins: u32,
-    pressed: bool,
     cascade: bool,
     renew: bool,
     refresh: Option<u32>,
@@ -63,11 +62,11 @@ impl Posse {
             }
         }
     }
-    pub fn topology(&mut self, up: Option<Mac>, down: Option<Mac>) {
+    pub fn topology(&mut self, up: Option<Mac>, down: Option<Mac>, game: &mut Game) {
         if self.upstream != up {
             self.upstream = up;
             self.challenger = None;
-            self.pressed = false;
+            game.reset_support();
             self.join = None;
             self.confirm = None;
             self.last_result = None;
@@ -100,6 +99,7 @@ impl Posse {
                 let root: Mac = rest[..6].try_into().unwrap();
                 let next = (root != [0; 6] && root != me).then_some(root);
                 if next != self.challenger {
+                    game.reset_support();
                     self.join = None;
                     self.confirm = None;
                     self.announce = None;
@@ -138,10 +138,7 @@ impl Posse {
                     }
                     self.last_result = Some((from, *seq, now));
                 }
-                if *event == 0 {
-                    self.confirm = None;
-                    self.pressed = false;
-                }
+                self.confirm = None;
                 game.support_event(e);
             }
             [10, seq] if self.result.is_some_and(|r| r.frame.data()[2] == *seq) => {
@@ -192,19 +189,21 @@ impl Posse {
         now: u32,
         me: Mac,
         state: u8,
-        press: bool,
+        support: Option<bool>,
         send: &mut impl FnMut(&Frame) -> bool,
     ) {
         if let Some((to, s)) = self.ack.take() {
             send(&Frame::raw(to, &[10, s]));
         }
         if self.upstream.is_some() {
-            self.pressed |= press;
+            if support.is_none() {
+                self.confirm = None;
+            }
             if let Some(root) = self.challenger {
                 if self.renew {
                     self.join = Some(self.directed(now, 20, root, root));
                 }
-                if press || self.renew && self.pressed {
+                if support.is_some_and(|press| press || self.renew) {
                     self.confirm = Some(self.directed(now, 7, root, me));
                 }
             }
@@ -299,14 +298,14 @@ mod regression {
     fn join_after_countdown_notifies_only_the_new_supporter() {
         let (head, first, late) = ([1; 6], [2; 6], [3; 6]);
         let mut p = Posse::default();
-        p.topology(None, Some(first));
+        p.topology(None, Some(first), &mut Game::new(true));
         let mut game = Game::new(true);
         let join = [20, 1, 1, 1, 1, 1, 1, 1];
         p.receive(1, head, first, &join, &mut game);
-        p.tick(2, head, 13, false, &mut |_| true);
+        p.tick(2, head, 13, None, &mut |_| true);
         p.receive(3, head, late, &join, &mut game);
         let mut events = 0;
-        p.tick(4, head, 13, false, &mut |frame| {
+        p.tick(4, head, 13, None, &mut |frame| {
             if frame.data()[0] == 6 {
                 assert_eq!(frame.to, late);
                 assert_eq!(frame.data(), &[6, 0, 0, 1, 1, 1, 1, 1, 1]);
@@ -318,12 +317,12 @@ mod regression {
         let mut renewed = join;
         renewed[7] = 2;
         p.receive(5, head, late, &renewed, &mut game);
-        p.tick(6, head, 13, false, &mut |frame| {
+        p.tick(6, head, 13, None, &mut |frame| {
             assert_ne!(frame.data()[0], 6);
             true
         });
         p.receive(7, head, [4; 6], &join, &mut game);
-        p.tick(8, head, 14, false, &mut |frame| {
+        p.tick(8, head, 14, None, &mut |frame| {
             assert!(!frame.data().starts_with(&[6, 0]));
             true
         });
@@ -332,19 +331,19 @@ mod regression {
     fn replacement_during_countdown_is_notified_once() {
         let mut p = Posse::default();
         let head = [1; 6];
-        p.topology(None, Some([2; 6]));
+        p.topology(None, Some([2; 6]), &mut Game::new(true));
         let mut g = Game::new(true);
         let join = [20, 1, 1, 1, 1, 1, 1, 1];
         for n in 2..=19 {
             p.receive(1, head, [n; 6], &join, &mut g);
         }
-        p.tick(2, head, 13, false, &mut |_| true);
+        p.tick(2, head, 13, None, &mut |_| true);
         for n in [20, 21] {
             p.receive(3, head, [n; 6], &join, &mut g);
         }
         let mut seen = 0;
         for t in 4..6 {
-            p.tick(t, head, 13, false, &mut |f| {
+            p.tick(t, head, 13, None, &mut |f| {
                 if f.data()[0] == 6 {
                     assert_eq!(t, 4);
                     assert_eq!(f.to, [20 + seen; 6]);
@@ -356,21 +355,21 @@ mod regression {
         assert_eq!(seen, 2);
         p.receive(6, head, [20; 6], &[7, 20, 20, 20, 20, 20, 20, 1], &mut g);
         assert_eq!(p.count(), 1);
-        p.topology(None, None);
+        p.topology(None, None, &mut Game::new(true));
         assert_eq!(p.count(), 0);
     }
     #[test]
     fn countdown_cancellation_disarms_supporter() {
         let (head, ally) = ([1; 6], [2; 6]);
         let mut p = Posse::default();
-        p.topology(None, Some(ally));
+        p.topology(None, Some(ally), &mut Game::new(true));
         let mut receiver = Posse::default();
-        receiver.topology(Some(head), None);
+        receiver.topology(Some(head), None, &mut Game::new(true));
         let mut game = Game::new(true);
         game.state = 21;
         let mut events = 0;
         for (now, state) in [(0, 8), (10, 13), (20, 8), (30, 8)] {
-            p.tick(now, head, state, false, &mut |f| {
+            p.tick(now, head, state, None, &mut |f| {
                 if f.data()[0] == 6 {
                     events += 1;
                 }
@@ -381,6 +380,55 @@ mod regression {
         }
         assert_eq!(events, 2);
         assert!(!game.step(31, true, 1, None).supporter_confirm);
+    }
+    #[test]
+    fn role_renewal_cannot_replay_a_previous_press() {
+        let (head, me) = ([1; 6], [2; 6]);
+        for event in [1, 2, 3, 4] {
+            let mut p = Posse::default();
+            let mut g = Game::new(true);
+            g.state = 21;
+            p.topology(Some(head), None, &mut g);
+            p.receive(0, me, head, &[8, 1, 1, 1, 1, 1, 1, 1], &mut g);
+            p.receive(1, me, head, &[6, 0, 0, 1, 1, 1, 1, 1, 1], &mut g);
+            let press = g.step(2, true, 1, None).supporter_confirm;
+            assert!(press);
+            p.tick(2, me, 21, g.active_support(press), &mut |_| false);
+            assert!(p.confirm.is_some());
+            if event != 4 {
+                p.receive(3, me, head, &[6, event, 1, 1, 1, 1, 1, 1, 1], &mut g);
+            }
+            let id = if event == 4 { 3 } else { 1 };
+            p.receive(4, me, head, &[8, id, id, id, id, id, id, 2], &mut g);
+            assert!(!g.armed);
+            p.tick(204, me, 21, g.active_support(false), &mut |f| {
+                assert_ne!(f.data()[0], 7);
+                true
+            });
+        }
+    }
+    #[test]
+    fn lost_disarm_does_not_renew_support_forever() {
+        let mut g = Game::new(false);
+        g.state = 21;
+        g.support_event(SupportEvent::Countdown);
+        g.step(u32::MAX - 100, true, 1, None);
+        assert_eq!(g.active_support(false), Some(false));
+        g.step(7900, true, 0, None);
+        assert_eq!(g.active_support(false), None);
+    }
+    #[test]
+    fn draw_without_outcome_expires_the_lock() {
+        let mut g = Game::new(false);
+        g.state = 21;
+        g.support_event(SupportEvent::Countdown);
+        g.step(0, true, 1, None);
+        g.support_event(SupportEvent::Draw);
+        g.step(6003, true, 0, None);
+        assert!(g.confirmed);
+        assert_eq!(g.active_support(false), None);
+        g.step(14004, true, 0, None);
+        assert!(!g.confirmed);
     }
     #[test]
     fn supporter_outcome_expires_and_clears_lock() {

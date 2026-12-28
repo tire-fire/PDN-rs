@@ -20,10 +20,16 @@ flowchart TD
     Verify -->|Staged image| Boot[Boot selection and trial]
 ```
 
-- **Spoofing and denial of service.** Radio traffic is untrusted. The reception budget and frame checks limit processing (`src/shared/transport.rs:133`, `board/src/main.rs:349`). Peer MAC checks and duplicate filters support gameplay consistency. ESP-NOW peers have no link encryption here (`board/src/airlink.rs:36`). Physical peer identity, availability during jamming and protection against a malicious participant are outside these guarantees.
+- **Spoofing and denial of service.** Radio traffic is untrusted. The reception budget and frame checks limit processing (`src/shared/transport.rs:133`, `board/src/main.rs:367`). Peer MAC checks and duplicate filters support gameplay consistency. ESP-NOW peers have no link encryption here (`board/src/airlink.rs:37`). Physical peer identity, availability during jamming and protection against a malicious participant are outside these guarantees.
 - **Disclosure and service impersonation.** Build with the online feature and an HTTPS `PDN_BASE_URL`, a DER CA file at `PDN_CA_DER`, the exact leaf certificate DER SHA-256 in `PDN_LEAF_SHA256`, plus `PDN_SSID` and `PDN_PASSWORD` (`board/build.rs:4`, `board/src/net.rs:55`, `board/src/net.rs:79`). Missing inputs prevent exchanges. Coordinate device reprovisioning with certificate replacement. A single leaf pin does not overlap rotations. Plan a maintenance window or parallel endpoint.
 - **Tampering and repudiation.** The journal checks committed rows and rejects damaged checksums (`src/shared/journal.rs:43`). These checks address torn writes. They provide neither cryptographic attribution nor physical tamper resistance. Keep event reconciliation available during prolonged partitions.
-- **Privilege and update integrity.** The release operator obtains the next signed image and descriptor, independently verifies its provenance, then provisions the receiving build with the descriptor ELF SHA-256 (`PDN_UPDATE_ELF`), decimal signed byte count (`PDN_UPDATE_LENGTH`), complete image SHA-256 (`PDN_UPDATE_SHA256`) and authorized public key digest (`PDN_SIGNING_KEY_DIGEST`). Without all four, the receiver stays disabled (`board/src/storage.rs:170`). Radio admission during registration (`board/src/main.rs:356`) is separate from staging authorization. The payload signature excludes the signature sector, while the image pin covers the entire transfer (`board/src/verify.rs:41`, `board/src/storage.rs:137`). Only the activate feature selects a trial. Preserve rollback on failed trial confirmation (`board/src/storage.rs:126`).
+- **Privilege and update integrity.** The release operator obtains the next signed image and descriptor, independently verifies its provenance, then provisions the receiving build with the descriptor ELF SHA-256 (`PDN_UPDATE_ELF`), decimal signed byte count (`PDN_UPDATE_LENGTH`), complete image SHA-256 (`PDN_UPDATE_SHA256`) and authorized public key digest (`PDN_SIGNING_KEY_DIGEST`). Without all four, the receiver stays disabled (`board/src/storage.rs:170`). Radio admission during registration (`board/src/main.rs:374`, `src/app/registration.rs:46`) is separate from staging authorization. The payload signature excludes the signature sector, while the image pin covers the entire transfer (`board/src/verify.rs:41`, `board/src/storage.rs:137`). Only the activate feature selects a trial. Preserve rollback on failed trial confirmation (`board/src/storage.rs:126`).
+
+## Player service operations
+
+The registration GET includes the four-digit PIN in the URL path. HTTPS protects it in transit. Configure the service, reverse proxies and tracing tools to redact the PIN before recording request paths. Verify redaction with a synthetic registration before provisioning devices.
+
+Online firmware can POST reset reports to `/device-logs` before anyone signs in. Reports include the device MAC, reset reason, uptime, version and optional fault metadata such as the program counter, cause and task name. Restrict read access to incident responders and delete identifiable reports when the investigation ends. The service operator must enforce access and retention.
 
 ## CI and release
 
@@ -32,7 +38,7 @@ Treat PR contents and bench fixtures as untrusted build inputs. PR jobs have rea
 ## Relay and boot recovery
 
 The relay feature can broadcast the running image on unencrypted ESP-NOW
-(`board/src/main.rs:307`, `board/src/airlink.rs:36`). Enable it only for images
+(`board/src/main.rs:313`, `board/src/airlink.rs:37`). Enable it only for images
 approved for public distribution. Keep relay off on provisioned releases. The
 board refuses to seed an image built with a Wi-Fi password.
 

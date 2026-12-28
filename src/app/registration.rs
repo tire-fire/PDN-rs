@@ -10,6 +10,9 @@ pub enum Phase {
     ChooseTeam,
     Demo,
     Firmware,
+    RelayUnavailable,
+    Owner,
+    Storage,
 }
 pub struct Registration {
     pub phase: Phase,
@@ -32,6 +35,13 @@ impl Default for Registration {
     }
 }
 impl Registration {
+    pub fn storage_failure(&mut self, now: u32, error: crate::shared::journal::Error) {
+        self.reset(now);
+        self.phase = match error {
+            crate::shared::journal::Error::Owner => Phase::Owner,
+            _ => Phase::Storage,
+        };
+    }
     pub fn accepts_firmware(&self, trial: bool) -> bool {
         self.phase == Phase::Pin && !trial
     }
@@ -80,17 +90,24 @@ impl Registration {
                 }
             }
             Phase::Demo if secondary => self.reset(now),
-            Phase::Fetch if elapsed > 10000 => self.enter(now, Phase::Failure),
+            Phase::Fetch if elapsed > super::jobs::REQUEST_MS => self.enter(now, Phase::Failure),
+            Phase::Owner if elapsed > 5000 => self.reset(now),
+            Phase::Firmware | Phase::RelayUnavailable if primary => self.reset(now),
             Phase::Failure if elapsed > 3000 => self.reset(now),
             Phase::Welcome if elapsed > 5000 => self.enter(now, Phase::Ready),
             _ => {}
+        }
+    }
+    pub fn fetched(&mut self, now: u32, pin: [u8; 4], status: u16, body: &[u8]) {
+        if self.pin == pin {
+            let _ = self.respond(now, status, body);
         }
     }
     pub fn respond(&mut self, now: u32, status: u16, body: &[u8]) -> Result<(), Error> {
         if self.phase != Phase::Fetch {
             return Err(Error::Unexpected);
         }
-        let result = if now.wrapping_sub(self.entered) > 10000 {
+        let result = if now.wrapping_sub(self.entered) > super::jobs::REQUEST_MS {
             Err(Error::Unexpected)
         } else if status != 200 {
             Err(Error::Http(status))

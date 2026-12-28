@@ -96,25 +96,22 @@ impl Device {
         if self.j.count() == 0 {
             return Ok(Batch::Drained);
         }
-        let mut batch = Vec::new();
-        for k in 0..self.j.count().min(16) {
-            batch.push(Legacy::unpack(storage(self.j.get(&mut self.flash, k))?));
-        }
-        let mut body = [0; 4096];
-        let n = server::encode_legacy(&batch, &mut body).map_err(|e| format!("{e:?}"))?;
+        let batch = storage(server::UploadBatch::read(&self.j, &mut self.flash))?;
         let mut req = [0; 4608];
-        server::put("https://bench.invalid", &body[..n], &mut req).map_err(|e| format!("{e:?}"))?;
+        let body = batch
+            .request("https://bench.invalid", &mut req)
+            .map_err(|e| format!("{e:?}"))?;
         println!(
             "{:04} mock PUT /api/matches {} {}",
             self.p.number,
             if online { "200" } else { "offline" },
-            String::from_utf8_lossy(&body[..n])
+            String::from_utf8_lossy(&req[body])
         );
         if !online {
             return Ok(Batch::Failed);
         }
-        batch.iter().for_each(received);
-        storage(self.j.ack(&mut self.flash, batch.len()))?;
+        batch.rows().iter().for_each(received);
+        storage(self.j.ack(&mut self.flash, batch.rows().len()))?;
         self.node.game.records = self.j.count() as u8;
         Ok(if self.j.count() == 0 {
             Batch::Drained

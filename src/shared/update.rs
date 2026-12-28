@@ -337,8 +337,7 @@ pub fn trial_ready(start: u32, now: u32) -> bool {
     now.wrapping_sub(start) > 10_000
 }
 
-/// ESP-IDF ota_select_entry_t. Keep the prior boot record intact. Publish
-/// both sequence and NEW state in the other sector before its CRC is valid.
+/// Write NEW and its CRC to the alternate sector, then commit the sequence last.
 pub fn select_trial(f: &mut impl Flash, running: u8) -> Result<()> {
     if running > 1 {
         return Err(Error::Range);

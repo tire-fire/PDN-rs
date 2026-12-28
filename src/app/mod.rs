@@ -6,7 +6,7 @@ pub mod messages;
 pub mod node;
 pub(crate) mod posse;
 pub mod profile;
-mod records;
+pub(crate) mod records;
 pub mod registration;
 pub mod ring;
 pub mod ui;

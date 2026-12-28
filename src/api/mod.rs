@@ -528,7 +528,7 @@ fn rejection<'a>(mut b: &'a [u8], batch: &[Match]) -> Result<Rejection<'a>> {
     }
     Ok(r)
 }
-/// Bit i marks rejected entry i. Malformed or unrelated rejections leave the batch pending.
+/// Bit i marks rejected entry i. Malformed or unrelated rejections return an error.
 pub fn upload_result(status: u16, body: &[u8], batch: &[Match]) -> Result<u128> {
     upload_rejections(status, body, batch, |_| {})
 }

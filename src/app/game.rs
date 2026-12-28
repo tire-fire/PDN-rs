@@ -24,6 +24,12 @@ pub struct Record {
     pub remote: Option<Draw>,
     pub hunter_won: bool,
 }
+#[derive(Clone, Copy)]
+pub(crate) enum SymbolDisplay {
+    Loading,
+    Blinking(bool),
+    Submitted(u32),
+}
 pub struct Game {
     pub hunter: bool,
     pub state: u8,
@@ -49,14 +55,12 @@ pub struct Game {
     upload_retries: u8,
     retry_pending: bool,
     pub(crate) symbol_ready: bool,
-    pub(crate) symbol_loading: bool,
-    pub(crate) symbol_visible: bool,
-    pub(crate) symbol_sent: Option<u32>,
+    pub(crate) display: SymbolDisplay,
     pub tournament: Tournament,
     pub(crate) armed: bool,
     pub(crate) confirmed: bool,
     pub support_result: Option<bool>,
-    support_result_at: Option<u32>,
+    support_since: Option<u32>,
 }
 impl Game {
     pub fn new(hunter: bool) -> Self {
@@ -85,14 +89,12 @@ impl Game {
             upload_retries: 0,
             retry_pending: false,
             symbol_ready: false,
-            symbol_loading: false,
-            symbol_visible: false,
-            symbol_sent: None,
+            display: SymbolDisplay::Loading,
             tournament: Tournament::default(),
             armed: false,
             confirmed: false,
             support_result: None,
-            support_result_at: None,
+            support_since: None,
         }
     }
     fn enter(&mut self, state: u8, now: u32) {
@@ -115,16 +117,9 @@ impl Game {
             }
             28 => {
                 self.symbol_ready = false;
-                self.symbol_loading = true;
-                self.symbol_visible = false;
-                self.symbol_sent = None;
+                self.display = SymbolDisplay::Loading;
             }
-            21 => {
-                self.armed = false;
-                self.support_result = None;
-                self.support_result_at = None;
-                self.confirmed = false;
-            }
+            21 => self.reset_support(),
             _ => {}
         }
     }
@@ -269,8 +264,8 @@ impl Game {
                 self.enter(20, now);
                 out.upload = true;
             }
-            20 if elapsed > 10000 => self.enter(6, now),
-            20 if self.retry_pending && elapsed > 500 => {
+            20 if elapsed > super::jobs::REQUEST_MS => self.enter(6, now),
+            20 if self.retry_pending && elapsed > super::jobs::RETRY_MS => {
                 self.retry_pending = false;
                 out.upload = true;
             }
@@ -283,16 +278,14 @@ impl Game {
                 }
             }
             21 if !connected => self.enter(8, now),
-            21 if self.support_result.is_some() => {
-                if now.wrapping_sub(*self.support_result_at.get_or_insert(now)) > 8000 {
-                    self.support_result = None;
-                    self.support_result_at = None;
-                    self.confirmed = false;
+            21 if self.armed || self.confirmed || self.support_result.is_some() => {
+                let age = now.wrapping_sub(*self.support_since.get_or_insert(now));
+                if age > 8000 {
+                    self.reset_support();
+                } else if self.armed && !self.confirmed && presses > 0 {
+                    out.supporter_confirm = true;
+                    self.confirmed = true;
                 }
-            }
-            21 if self.armed && !self.confirmed && presses > 0 => {
-                out.supporter_confirm = true;
-                self.confirmed = true;
             }
             27 if elapsed > 2000 => {
                 self.tournament = Tournament::default();
@@ -301,13 +294,14 @@ impl Game {
             28 | 29 if !connected => self.enter(8, now),
             28 if self.symbol_ready && presses > 0 => {
                 out.send_symbol = true;
-                self.symbol_sent = Some(now);
-                self.symbol_loading = false;
-                self.symbol_visible = true;
+                self.display = SymbolDisplay::Submitted(now);
             }
-            28 if self.symbol_sent.is_none() && elapsed > 500 => {
-                self.symbol_loading = false;
-                self.symbol_visible = !self.symbol_visible;
+            28 if elapsed > 500 => {
+                self.display = match self.display {
+                    SymbolDisplay::Loading => SymbolDisplay::Blinking(true),
+                    SymbolDisplay::Blinking(on) => SymbolDisplay::Blinking(!on),
+                    SymbolDisplay::Submitted(_) => return out,
+                };
                 self.entered = now;
             }
             _ => {}
@@ -339,6 +333,15 @@ impl Game {
             _ => {}
         }
     }
+    pub(crate) fn active_support(&self, press: bool) -> Option<bool> {
+        (self.state == 21 && self.armed && self.confirmed).then_some(press)
+    }
+    pub(crate) fn reset_support(&mut self) {
+        self.armed = false;
+        self.support_result = None;
+        self.support_since = None;
+        self.confirmed = false;
+    }
     pub fn support_event(&mut self, event: SupportEvent) {
         if self.state != 21 {
             return;
@@ -348,26 +351,32 @@ impl Game {
             SupportEvent::Countdown => {
                 self.confirmed = false;
                 self.support_result = None;
-                self.support_result_at = None;
+                self.support_since = None;
             }
             SupportEvent::Win | SupportEvent::Loss => {
                 let won = matches!(event, SupportEvent::Win);
                 if self.support_result != Some(won) {
-                    self.support_result_at = None;
+                    self.support_since = None;
                 }
                 self.support_result = Some(won);
             }
+            SupportEvent::Draw if self.support_result.is_none() => self.support_since = None,
             SupportEvent::Draw => {}
         }
     }
     pub fn symbol(&mut self, now: u32, event: SymbolEvent) {
         match (self.state, event) {
-            (28, SymbolEvent::Offered { local, fdn }) if local == fdn => self.symbol_ready = true,
+            (28, SymbolEvent::Offered { local, fdn }) => {
+                self.symbol_ready = local == fdn;
+                if !self.symbol_ready && matches!(self.display, SymbolDisplay::Submitted(_)) {
+                    self.display = SymbolDisplay::Blinking(true);
+                    self.entered = now;
+                }
+            }
             (28, SymbolEvent::Success) => self.enter(29, now),
             (28 | 29, SymbolEvent::Refresh) => {
                 self.enter(28, now);
-                self.symbol_loading = false;
-                self.symbol_visible = true;
+                self.display = SymbolDisplay::Blinking(true);
             }
             _ => {}
         }

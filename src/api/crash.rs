@@ -16,8 +16,8 @@ pub struct Record<'a> {
     pub details: Option<Details<'a>>,
 }
 /// Convert ESP32-S3 hardware reset codes to ESP-IDF 5.5.3 esp_reset_reason_t.
-/// A software reset alone does not establish a panic. Uptime must refer to
-/// the previous boot, with zero used when no saved timestamp is available.
+/// Use the previous boot's uptime or zero if unavailable. A software reset alone
+/// does not establish a panic.
 pub fn from_s3(raw: u8, number: u32, uptime_ms: u32, version: &str) -> Option<Record<'_>> {
     let reset_reason = match raw {
         7 => 6,                     // MWDT0, task watchdog
