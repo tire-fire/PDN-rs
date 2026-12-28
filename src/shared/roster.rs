@@ -1,7 +1,7 @@
 //! PDN connection announcements (17) and disconnect reports (18).
 //! ESP-NOW v2 transfers (19) are older than a directly received announcement.
+use super::super::transport::{Filter, Frame, Packet, Retry, Status};
 use super::{Discovery, Mac, NONE};
-use crate::radio::{Filter, Frame, Packet, Retry, Status};
 const CAP: usize = 64;
 pub(super) struct Roster {
     ids: [Mac; CAP],

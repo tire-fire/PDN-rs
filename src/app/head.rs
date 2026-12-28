@@ -1,8 +1,8 @@
 // A single outstanding coordinator command fits a serial single-elimination bracket.
 use crate::{
-    game::Game,
-    radio::{Frame, Mac, Packet},
-    ring::Ring,
+    app::game::Game,
+    app::ring::Ring,
+    shared::transport::{Frame, Mac, Packet},
 };
 const BROADCAST: Mac = [255; 6];
 #[derive(Default)]

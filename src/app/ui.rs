@@ -1,5 +1,5 @@
 // SSD1306, horizontal addressing. Each byte covers eight vertical pixels.
-use crate::game::Game;
+use crate::app::game::Game;
 use core::fmt::{self, Write};
 
 /// Debounced edges arrive independently from the two physical buttons.
@@ -30,7 +30,7 @@ impl Controls {
             _ => 0,
         }
     }
-    pub fn view(&mut self, n: &crate::node::Node, number: u16, now: u32) -> View {
+    pub fn view(&mut self, n: &crate::app::node::Node, number: u16, now: u32) -> View {
         let g = &n.game;
         let mut v = View::game(g, number, [n.links.connected(0), n.links.connected(1)]);
         if g.state != 8 {
@@ -176,8 +176,8 @@ impl View {
             ..Default::default()
         }
     }
-    pub fn registration(r: &crate::server::Registration) -> Self {
-        use crate::server::Phase;
+    pub fn registration(r: &crate::app::registration::Registration) -> Self {
+        use crate::app::registration::Phase;
         let mut v = Self::pin(r.pin, r.cursor as u8);
         v.state = match r.phase {
             Phase::Pin => 1,

@@ -1,5 +1,5 @@
 //! Metadata-only reset reporting. No stack, register dump or arbitrary RAM.
-use crate::server::{http, Buffer, Error};
+use super::{http, Buffer, Error};
 pub const MAX_ENCODED_SIZE: usize = 92;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Details<'a> {

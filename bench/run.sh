@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 unset KEEP_STALE RAW_HOST CLI_TIMING TRACE RESUME BASE
+bash check-layers.sh
 (cd cli-src; python3 fuzz/generate.py; mkdir -p target/original; bash build-native-cli.sh reference/pdn reference/deps target/original)
 for s in power server ota;do bash field3/$s/run.sh;done
 (cd field3/network

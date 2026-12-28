@@ -249,10 +249,15 @@ impl Game {
                     self.enter(8, now);
                 } else if self.awaiting_receipt && self.state == 16 && self.local.is_some() {
                     self.enter(15, now);
-                } else if expired && (self.remote.is_none() || self.awaiting_receipt) && self.tournament.slot.is_none() {
+                } else if expired
+                    && (self.remote.is_none() || self.awaiting_receipt)
+                    && self.tournament.slot.is_none()
+                {
                     // A radio timeout is not evidence of a loss.
                     self.enter(8, now);
-                } else if expired || (!self.awaiting_receipt && self.remote.is_some() && self.local.is_some()) {
+                } else if expired
+                    || (!self.awaiting_receipt && self.remote.is_some() && self.local.is_some())
+                {
                     self.enter(17, now);
                 }
             }

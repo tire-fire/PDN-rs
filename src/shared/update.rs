@@ -1,7 +1,7 @@
 // Frozen PktType::kFirmwareUpdate transport. Offsets are relative to one slot.
 // Metadata must be provisioned independently of received packets. The ELF ID
 // identifies a transfer only. Authorization is over all bytes including signature.
-use crate::journal::{Error, Flash};
+use super::journal::{Error, Flash};
 pub const CHUNK: usize = 1400;
 pub const FRAME: usize = CHUNK + 39;
 pub const SLOT: u32 = 0x3e0000;

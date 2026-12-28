@@ -1,8 +1,8 @@
 //! A role travels downstream one cable at a time. Joins, confirmations and
 //! event acknowledgements travel directly to the named challenger by radio.
 use crate::{
-    game::{Game, SupportEvent},
-    radio::*,
+    app::game::{Game, SupportEvent},
+    shared::transport::*,
 };
 const MAX: usize = 18;
 #[derive(Default, Clone)]

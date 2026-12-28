@@ -1,9 +1,6 @@
 // Member side of GameSession::onShootoutCommandPacket. Keep the original
 // bracket order for snapshots, and sorted MAC ranks for draw-slot selection.
-use crate::{
-    game::Game,
-    radio::{Id, Mac},
-};
+use crate::{app::game::Game, app::messages::Id, shared::transport::Mac};
 pub struct Ring {
     pub(crate) me: Mac,
     head: Mac,
@@ -100,7 +97,11 @@ impl Ring {
     ) -> Option<[u8; 21]> {
         // Distinct cadences break persistent collisions after simultaneous presses.
         let period = 1000 + (u32::from(self.me[5]) * 137 % 512);
-        if !pressed && !self.confirm_at.is_some_and(|t| now.wrapping_sub(t) > period) {
+        if !pressed
+            && !self
+                .confirm_at
+                .is_some_and(|t| now.wrapping_sub(t) > period)
+        {
             return None;
         }
         game.confirm(self.self_rank()?);
@@ -305,7 +306,7 @@ impl Ring {
 // Result broadcasts require explicit acknowledgments. A missing coordinator
 // gets one additional retry span, even if a different round is on screen.
 pub(crate) struct Report {
-    pub pending: crate::radio::Retry,
+    pub pending: crate::shared::transport::Retry,
     wait: u64,
     head: u64,
     repeated: bool,
@@ -319,7 +320,10 @@ impl Report {
             }
         }
         Self {
-            pending: crate::radio::Retry::new(crate::radio::Frame::raw([255; 6], &b), now),
+            pending: crate::shared::transport::Retry::new(
+                crate::shared::transport::Frame::raw([255; 6], &b),
+                now,
+            ),
             wait,
             head: ring.rank(head).map_or(0, |i| 1 << i),
             repeated: false,
@@ -336,7 +340,7 @@ impl Report {
         &mut self,
         now: u32,
         seq: &mut u8,
-        send: &mut impl FnMut(&crate::radio::Frame) -> bool,
+        send: &mut impl FnMut(&crate::shared::transport::Frame) -> bool,
     ) -> bool {
         if self.wait == 0 {
             return true;
@@ -344,7 +348,7 @@ impl Report {
         if self.pending.poll(now, &mut |f| {
             send(f);
             false
-        }) != crate::radio::Status::Abandoned
+        }) != crate::shared::transport::Status::Abandoned
         {
             return false;
         }
@@ -355,7 +359,10 @@ impl Report {
         *seq = seq.wrapping_add(1).max(1);
         b[2] = *seq;
         self.repeated = true;
-        self.pending = crate::radio::Retry::new(crate::radio::Frame::raw([255; 6], &b), now);
+        self.pending = crate::shared::transport::Retry::new(
+            crate::shared::transport::Frame::raw([255; 6], &b),
+            now,
+        );
         false
     }
 }

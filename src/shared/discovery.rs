@@ -1,6 +1,6 @@
 //! Both PDN jacks, driven by one owner. 0 is OUTPUT, 1 is INPUT.
 //! The radio layer validates and decodes context profiles before calling context().
-use crate::{encode, Hello, Parser};
+use super::serial::{encode, Hello, Parser};
 #[path = "roster.rs"]
 mod roster;
 type Mac = [u8; 6];

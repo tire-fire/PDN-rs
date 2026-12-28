@@ -8,6 +8,16 @@ The separate `board` crate requires the Xtensa Rust toolchain, ESP32-S3 linker a
 
 For release builds, set `SOURCE_DATE_EPOCH` to the release timestamp in UTC seconds. Use a strictly increasing timestamp for each update. The board writes an ESP-IDF-compatible date and time into the application descriptor. The receiver checks that the candidate is newer before erasing the inactive slot. The existing image pin and signature checks still apply.
 
+## Responsibilities
+
+- `src/shared` owns serial framing, button debounce, discovery, radio transport, scheduling, the flash journal and firmware updates.
+- `src/api` owns HTTP parsing, server requests, crash reports and wire codecs.
+- `src/app` owns PDN gameplay, PIN entry, UI, upload policy and conversion between server, match and storage formats.
+- `board/src` owns the ESP32-S3 drivers and main loop that connects these modules.
+- `src/lib.rs` keeps existing public imports available to the board, CLI and tests.
+
+Run `bash bench/check-layers.sh` to compile shared and API modules independently without the standard library, then compile the application against both without the compatibility exports. These are Rust modules within one host crate. The ESP32-S3 build remains a separate crate.
+
 ## Protocol changes
 
 New peers advertise draw receipt support in the high bit of the unused boost field of match ID and ID acknowledgment packets. Command 11 acknowledges a result for a specific match and opponent. The packet width stays unchanged. Legacy peers lack that guarantee. A sustained network partition can still require server reconciliation.
